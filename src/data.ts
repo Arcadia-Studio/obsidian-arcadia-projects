@@ -180,7 +180,8 @@ export class ProjectDataManager extends Events {
 			const aStr = String(aVal).toLowerCase();
 			const bStr = String(bVal).toLowerCase();
 
-			const cmp = aStr.localeCompare(bStr);
+			// numeric: true sorts "2" before "10" instead of lexicographically
+			const cmp = aStr.localeCompare(bStr, undefined, { numeric: true });
 			return sort.direction === "asc" ? cmp : -cmp;
 		});
 		return sorted;

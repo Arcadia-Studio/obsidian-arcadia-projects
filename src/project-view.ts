@@ -93,10 +93,9 @@ export class ProjectView extends ItemView {
 
 	updateSettings(settings: ArcadiaProjectsSettings): void {
 		this.settings = settings;
-		// Recreate the sub-views so they pick up the new settings
+		// Recreate the sub-views so they pick up the new settings. The plugin
+		// triggers a single data refresh afterwards, which re-renders.
 		this.destroyViews();
-		this.dataManager.updateSettings(settings);
-		this.dataManager.refresh();
 	}
 
 	private updateTabStates(): void {

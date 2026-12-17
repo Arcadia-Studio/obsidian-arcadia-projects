@@ -149,24 +149,29 @@ export class ArcadiaProjectsSettingTab extends PluginSettingTab {
 		}
 
 		btn.setButtonText("Checking...").setDisabled(true);
-		const result = await validateLicense(key);
+		try {
+			const result = await validateLicense(key);
 
-		if (result.offline) {
-			// Never downgrade a cached license on a network failure
-			new Notice("Could not reach the license server. Check your connection and try again. A previously activated license stays active.");
+			if (result.offline) {
+				// Never downgrade a cached license on a network failure
+				new Notice("Could not reach the license server. Check your connection and try again. A previously activated license stays active.");
+				return;
+			}
+
+			this.plugin.settings.licenseStatus = toStoredStatus(result);
+			this.plugin.settings.isPro = result.valid;
+			await this.plugin.saveSettings();
+
+			new Notice(
+				result.valid
+					? "License activated. Premium features are unlocked."
+					: "The license key is invalid or expired. Check the key and try again."
+			);
+			this.display();
+		} catch (err) {
+			new Notice(`Could not save the license: ${err instanceof Error ? err.message : String(err)}`);
+		} finally {
 			btn.setButtonText("Validate").setDisabled(false);
-			return;
 		}
-
-		this.plugin.settings.licenseStatus = toStoredStatus(result);
-		this.plugin.settings.isPro = result.valid;
-		await this.plugin.saveSettings();
-
-		new Notice(
-			result.valid
-				? "License activated. Premium features are unlocked."
-				: "The license key is invalid or expired. Check the key and try again."
-		);
-		this.display();
 	}
 }

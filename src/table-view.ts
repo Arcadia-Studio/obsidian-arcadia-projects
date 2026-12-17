@@ -27,6 +27,13 @@ export class TableView {
 	}
 
 	render(): void {
+		// Keep the filter bar across data refreshes so typing is not
+		// interrupted (focus and caret are lost if the input is rebuilt).
+		if (this.filterInputEl && this.containerEl.contains(this.filterInputEl)) {
+			this.renderTable();
+			return;
+		}
+
 		this.containerEl.empty();
 		this.containerEl.addClass("arcadia-projects-table-container");
 
@@ -154,6 +161,8 @@ export class TableView {
 
 	destroy(): void {
 		this.scheduleRenderTable.cancel();
+		this.filterInputEl = null;
 		this.containerEl.empty();
+		this.containerEl.removeClass("arcadia-projects-table-container");
 	}
 }

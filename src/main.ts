@@ -49,6 +49,9 @@ export default class ArcadiaProjectsPlugin extends Plugin {
 		// Start data listening after layout is ready
 		this.app.workspace.onLayoutReady(() => {
 			this.dataManager?.startListening();
+			// Views restored before the layout was ready may have scanned the
+			// vault before the metadata cache was available; rescan once now.
+			this.dataManager?.refresh();
 			void this.refreshLicenseInBackground();
 		});
 	}
@@ -84,6 +87,9 @@ export default class ArcadiaProjectsPlugin extends Plugin {
 	async loadSettings(): Promise<void> {
 		const stored = (await this.loadData()) as Partial<ArcadiaProjectsSettings> | null;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, stored ?? {});
+		// Copy the array defaults so DEFAULT_SETTINGS is never shared or mutated
+		this.settings.statusValues = [...this.settings.statusValues];
+		this.settings.cardFields = [...this.settings.cardFields];
 	}
 
 	async saveSettings(): Promise<void> {
@@ -97,6 +103,8 @@ export default class ArcadiaProjectsPlugin extends Plugin {
 				leaf.view.updateSettings(this.settings);
 			}
 		});
+		// Rescan once for all open views instead of once per view
+		this.dataManager?.refresh();
 	}
 
 	async activateView(): Promise<void> {
