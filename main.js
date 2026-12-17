@@ -28,10 +28,19 @@ __export(main_exports, {
   default: () => ArcadiaProjectsPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian7 = require("obsidian");
+var import_obsidian14 = require("obsidian");
 
 // src/types.ts
 var VIEW_TYPE_ARCADIA_PROJECTS = "arcadia-projects-view";
+var FREE_VIEW_MODES = ["table", "kanban"];
+var PREMIUM_VIEW_NAMES = {
+  calendar: "Calendar view",
+  gallery: "Gallery view",
+  timeline: "Timeline view"
+};
+function isPremiumView(mode) {
+  return !FREE_VIEW_MODES.includes(mode);
+}
 var DEFAULT_SETTINGS = {
   projectFolder: "",
   statusProperty: "status",
@@ -39,22 +48,37 @@ var DEFAULT_SETTINGS = {
   dateProperty: "due",
   defaultView: "table",
   cardFields: ["status", "due", "tags"],
+  calendarDateProperty: "",
+  galleryCoverProperty: "cover",
+  timelineStartProperty: "start",
+  timelineEndProperty: "",
+  exportFolder: "",
+  filterPresets: [],
   licenseKey: "",
   licenseStatus: null,
   isPro: false
 };
 
 // src/settings.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 
 // src/license.ts
 var import_obsidian = require("obsidian");
+var ARCADIA_PROJECTS_PRODUCT_ID = 941745;
 var LICENSE_CACHE_DURATION = 24 * 60 * 60 * 1e3;
-var LICENSE_GRACE_PERIOD = 14 * 24 * 60 * 60 * 1e3;
+var OFFLINE_GRACE_PERIOD = 14 * 24 * 60 * 60 * 1e3;
+var LICENSE_RECHECK_INTERVAL_MS = 60 * 60 * 1e3;
+var WRONG_PRODUCT_MESSAGE = "This key is for a different product.";
+function isExpectedProduct(productId) {
+  if (productId === void 0 || productId === null || productId === "")
+    return true;
+  return Number(productId) === ARCADIA_PROJECTS_PRODUCT_ID;
+}
 async function validateLicense(licenseKey) {
-  var _a, _b, _c, _d, _e;
+  var _a, _b, _c, _d, _e, _f;
+  let response;
   try {
-    const response = await (0, import_obsidian.requestUrl)({
+    response = await (0, import_obsidian.requestUrl)({
       url: "https://api.lemonsqueezy.com/v1/licenses/validate",
       method: "POST",
       headers: {
@@ -64,44 +88,6 @@ async function validateLicense(licenseKey) {
       body: JSON.stringify({ license_key: licenseKey }),
       throw: false
     });
-    let data = null;
-    try {
-      data = response.json;
-    } catch (e) {
-      data = null;
-    }
-    if (response.status >= 200 && response.status < 300 && (data == null ? void 0 : data.valid)) {
-      return {
-        valid: true,
-        offline: false,
-        instanceId: (_a = data.instance) == null ? void 0 : _a.id,
-        customerEmail: (_b = data.meta) == null ? void 0 : _b.customer_email,
-        expiresAt: (_d = (_c = data.license_key) == null ? void 0 : _c.expires_at) != null ? _d : void 0,
-        lastChecked: Date.now()
-      };
-    }
-    if (response.status >= 500 || response.status === 429) {
-      return {
-        valid: false,
-        offline: true,
-        message: "The license server is temporarily unavailable.",
-        lastChecked: Date.now()
-      };
-    }
-    if (data && (data.valid === false || typeof data.error === "string")) {
-      return {
-        valid: false,
-        offline: false,
-        message: (_e = data.error) != null ? _e : "The license key is invalid or expired.",
-        lastChecked: Date.now()
-      };
-    }
-    return {
-      valid: false,
-      offline: true,
-      message: "The license server returned an unexpected response.",
-      lastChecked: Date.now()
-    };
   } catch (e) {
     return {
       valid: false,
@@ -110,22 +96,160 @@ async function validateLicense(licenseKey) {
       lastChecked: Date.now()
     };
   }
-}
-function toStoredStatus(result) {
+  let data = null;
+  try {
+    data = (_a = response.json) != null ? _a : null;
+  } catch (e) {
+  }
+  const transient = response.status >= 500 || response.status === 429 || data === null;
+  if (!transient && (data == null ? void 0 : data.valid) === true) {
+    if (!isExpectedProduct((_b = data.meta) == null ? void 0 : _b.product_id)) {
+      return { valid: false, message: WRONG_PRODUCT_MESSAGE, lastChecked: Date.now() };
+    }
+    const now = Date.now();
+    return {
+      valid: true,
+      instanceId: (_c = data.instance) == null ? void 0 : _c.id,
+      customerEmail: (_d = data.meta) == null ? void 0 : _d.customer_email,
+      expiresAt: (_f = (_e = data.license_key) == null ? void 0 : _e.expires_at) != null ? _f : void 0,
+      lastChecked: now,
+      lastValidated: now
+    };
+  }
+  if (!transient && (data == null ? void 0 : data.valid) === false) {
+    const detail = typeof data.error === "string" && data.error ? data.error : "The license key is invalid or expired.";
+    return { valid: false, message: detail, lastChecked: Date.now() };
+  }
   return {
-    valid: result.valid,
-    instanceId: result.instanceId,
-    customerEmail: result.customerEmail,
-    expiresAt: result.expiresAt,
-    lastChecked: result.lastChecked
+    valid: false,
+    offline: true,
+    message: `The license server returned an unexpected response (HTTP ${response.status}). Will retry later.`,
+    lastChecked: Date.now()
   };
 }
 function isCacheValid(status) {
   return Date.now() - status.lastChecked < LICENSE_CACHE_DURATION;
 }
+function isPastExpiry(status) {
+  if (!status.expiresAt)
+    return false;
+  const expires = Date.parse(status.expiresAt);
+  return !Number.isNaN(expires) && expires < Date.now();
+}
+function isPremiumActive(settings) {
+  var _a;
+  const status = settings.licenseStatus;
+  if (!status)
+    return false;
+  if (isPastExpiry(status))
+    return false;
+  if (status.valid)
+    return true;
+  if (status.offline) {
+    const lastValidated = (_a = status.lastValidated) != null ? _a : 0;
+    return lastValidated > 0 && Date.now() - lastValidated < OFFLINE_GRACE_PERIOD;
+  }
+  return false;
+}
+function graceExpiryDate(status) {
+  if (!(status == null ? void 0 : status.offline) || !status.lastValidated)
+    return null;
+  return new Date(status.lastValidated + OFFLINE_GRACE_PERIOD);
+}
+
+// src/premium-modal.ts
+var import_obsidian2 = require("obsidian");
+var STORE_URL = "https://arcadia-studio.lemonsqueezy.com";
+var PREMIUM_FEATURES = [
+  "Calendar view",
+  "Gallery view",
+  "Timeline view",
+  "CSV export of the table",
+  "Saved filter presets"
+];
+var PremiumModal = class extends import_obsidian2.Modal {
+  constructor(app, plugin, featureName) {
+    super(app);
+    this.keyValue = "";
+    this.checking = false;
+    this.plugin = plugin;
+    this.featureName = featureName;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.addClass("arcadia-projects-premium-modal");
+    new import_obsidian2.Setting(contentEl).setName(`${this.featureName} is a premium feature`).setHeading();
+    contentEl.createEl("p", {
+      text: "Arcadia Projects Premium is a subscription. It unlocks:"
+    });
+    const list = contentEl.createEl("ul");
+    for (const feature of PREMIUM_FEATURES) {
+      list.createEl("li", { text: feature });
+    }
+    contentEl.createEl("p", {
+      text: "Table and Kanban views stay free. Already subscribed? Enter your license key below.",
+      cls: "setting-item-description"
+    });
+    this.keyValue = this.plugin.settings.licenseKey;
+    let activateBtn = null;
+    new import_obsidian2.Setting(contentEl).setName("License key").addText((text) => {
+      text.setPlaceholder("Xxxx-xxxx-xxxx-xxxx").setValue(this.keyValue).onChange((value) => {
+        this.keyValue = value.trim();
+      });
+      text.inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          void this.activate(activateBtn);
+        }
+      });
+    });
+    new import_obsidian2.Setting(contentEl).addButton((btn) => {
+      activateBtn = btn;
+      btn.setButtonText("Activate").setCta().onClick(() => {
+        void this.activate(btn);
+      });
+    }).addButton(
+      (btn) => btn.setButtonText("Subscribe").onClick(() => {
+        window.open(STORE_URL, "_blank");
+      })
+    );
+  }
+  async activate(btn) {
+    var _a;
+    if (this.checking)
+      return;
+    if (!this.keyValue) {
+      new import_obsidian2.Notice("Enter a license key first.");
+      return;
+    }
+    this.checking = true;
+    btn == null ? void 0 : btn.setButtonText("Checking...").setDisabled(true);
+    try {
+      await this.plugin.setLicenseKey(this.keyValue);
+      const status = await this.plugin.refreshLicense();
+      if (status == null ? void 0 : status.offline) {
+        new import_obsidian2.Notice("Could not reach the license server. Check your connection and try again.");
+        return;
+      }
+      if (!(status == null ? void 0 : status.valid) || !this.plugin.isPremium()) {
+        new import_obsidian2.Notice(`The license key was not accepted: ${(_a = status == null ? void 0 : status.message) != null ? _a : "it is invalid or expired."}`);
+        return;
+      }
+      new import_obsidian2.Notice("License activated. Premium features are unlocked.");
+      this.close();
+    } catch (err) {
+      new import_obsidian2.Notice(`Could not activate the license: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.checking = false;
+      btn == null ? void 0 : btn.setButtonText("Activate").setDisabled(false);
+    }
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
 
 // src/settings.ts
-var ArcadiaProjectsSettingTab = class extends import_obsidian2.PluginSettingTab {
+var ArcadiaProjectsSettingTab = class extends import_obsidian3.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -133,88 +257,178 @@ var ArcadiaProjectsSettingTab = class extends import_obsidian2.PluginSettingTab 
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian2.Setting(containerEl).setName("Project folder").setDesc("Path to the folder containing your project notes (e.g. Projects/).").addText(
-      (text) => text.setPlaceholder("Projects/").setValue(this.plugin.settings.projectFolder).onChange((value) => {
-        this.plugin.settings.projectFolder = value.trim();
+    const settings = this.plugin.settings;
+    const premium = this.plugin.isPremium();
+    new import_obsidian3.Setting(containerEl).setName("Project folder").setDesc("Path to the folder containing your project notes (e.g. Projects/).").addText(
+      (text) => text.setPlaceholder("Projects/").setValue(settings.projectFolder).onChange((value) => {
+        settings.projectFolder = value.trim();
         void this.plugin.saveSettings();
       })
     );
-    new import_obsidian2.Setting(containerEl).setName("Status property").setDesc("Frontmatter property used for status (used as kanban columns).").addText(
-      (text) => text.setPlaceholder("Status").setValue(this.plugin.settings.statusProperty).onChange((value) => {
-        this.plugin.settings.statusProperty = value.trim();
+    new import_obsidian3.Setting(containerEl).setName("Status property").setDesc("Frontmatter property used for status (used as kanban columns).").addText(
+      (text) => text.setPlaceholder("Status").setValue(settings.statusProperty).onChange((value) => {
+        settings.statusProperty = value.trim();
         void this.plugin.saveSettings();
       })
     );
-    new import_obsidian2.Setting(containerEl).setName("Status values").setDesc("Comma-separated list of status values (defines kanban column order).").addText(
-      (text) => text.setPlaceholder("Todo, in-progress, done").setValue(this.plugin.settings.statusValues.join(", ")).onChange((value) => {
-        this.plugin.settings.statusValues = value.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+    new import_obsidian3.Setting(containerEl).setName("Status values").setDesc("Comma-separated list of status values (defines kanban column order).").addText(
+      (text) => text.setPlaceholder("Todo, in-progress, done").setValue(settings.statusValues.join(", ")).onChange((value) => {
+        settings.statusValues = value.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
         void this.plugin.saveSettings();
       })
     );
-    new import_obsidian2.Setting(containerEl).setName("Date property").setDesc("Frontmatter property used for due dates.").addText(
-      (text) => text.setPlaceholder("Due").setValue(this.plugin.settings.dateProperty).onChange((value) => {
-        this.plugin.settings.dateProperty = value.trim();
+    new import_obsidian3.Setting(containerEl).setName("Date property").setDesc("Frontmatter property used for due dates. The calendar and the end of timeline bars use it unless set below.").addText(
+      (text) => text.setPlaceholder("Due").setValue(settings.dateProperty).onChange((value) => {
+        settings.dateProperty = value.trim();
         void this.plugin.saveSettings();
       })
     );
-    new import_obsidian2.Setting(containerEl).setName("Default view").setDesc("Which view to show when opening the project panel.").addDropdown(
-      (dropdown) => dropdown.addOption("table", "Table").addOption("kanban", "Kanban").setValue(this.plugin.settings.defaultView).onChange((value) => {
-        this.plugin.settings.defaultView = value;
+    const viewOptions = [
+      { mode: "table", label: "Table" },
+      { mode: "kanban", label: "Kanban" },
+      { mode: "calendar", label: "Calendar (premium)" },
+      { mode: "gallery", label: "Gallery (premium)" },
+      { mode: "timeline", label: "Timeline (premium)" }
+    ];
+    new import_obsidian3.Setting(containerEl).setName("Default view").setDesc("Which view to show when opening the project panel. Premium views fall back to Table without an active license.").addDropdown((dropdown) => {
+      for (const option of viewOptions)
+        dropdown.addOption(option.mode, option.label);
+      dropdown.setValue(settings.defaultView).onChange((value) => {
+        const mode = value;
+        if (isPremiumView(mode) && !this.plugin.requirePremium(`${mode.charAt(0).toUpperCase()}${mode.slice(1)} view`)) {
+          dropdown.setValue(settings.defaultView);
+          return;
+        }
+        settings.defaultView = mode;
+        void this.plugin.saveSettings();
+      });
+    });
+    new import_obsidian3.Setting(containerEl).setName("Card display fields").setDesc("Comma-separated list of frontmatter properties to show on kanban and gallery cards.").addText(
+      (text) => text.setPlaceholder("Status, due, tags").setValue(settings.cardFields.join(", ")).onChange((value) => {
+        settings.cardFields = value.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
         void this.plugin.saveSettings();
       })
     );
-    new import_obsidian2.Setting(containerEl).setName("Card display fields").setDesc("Comma-separated list of frontmatter properties to show on kanban cards.").addText(
-      (text) => text.setPlaceholder("Status, due, tags").setValue(this.plugin.settings.cardFields.join(", ")).onChange((value) => {
-        this.plugin.settings.cardFields = value.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+    new import_obsidian3.Setting(containerEl).setName("Premium views").setHeading();
+    if (!premium) {
+      containerEl.createEl("p", {
+        text: "These settings apply to premium features. Activate a license below to use them.",
+        cls: "setting-item-description"
+      });
+    }
+    this.addTextSetting(
+      "Calendar date property",
+      "Property that places notes on the calendar. Leave empty to use the date property.",
+      "Due",
+      () => settings.calendarDateProperty,
+      (v) => {
+        settings.calendarDateProperty = v;
+      }
+    );
+    this.addTextSetting(
+      "Gallery cover property",
+      "Property holding a cover image (vault path, [[link]] or https address). Without it, the gallery uses the first image embedded in the note.",
+      "Cover",
+      () => settings.galleryCoverProperty,
+      (v) => {
+        settings.galleryCoverProperty = v;
+      }
+    );
+    this.addTextSetting(
+      "Timeline start property",
+      "Property for the start of each timeline bar.",
+      "Start",
+      () => settings.timelineStartProperty,
+      (v) => {
+        settings.timelineStartProperty = v;
+      }
+    );
+    this.addTextSetting(
+      "Timeline end property",
+      "Property for the end of each timeline bar. Leave empty to use the date property.",
+      "Due",
+      () => settings.timelineEndProperty,
+      (v) => {
+        settings.timelineEndProperty = v;
+      }
+    );
+    this.addTextSetting(
+      "CSV export folder",
+      "Vault folder for CSV exports. Leave empty for the vault root. Created if missing.",
+      "Exports",
+      () => settings.exportFolder,
+      (v) => {
+        settings.exportFolder = v;
+      }
+    );
+    new import_obsidian3.Setting(containerEl).setName("Saved filter presets").setDesc(settings.filterPresets.length > 0 ? `${settings.filterPresets.length} saved: ${settings.filterPresets.map((p) => p.name).join(", ")}. Manage them from the Presets button in the Table or Gallery view.` : "None saved yet. Use the Presets button in the Table or Gallery view.");
+    this.displayLicense(containerEl);
+  }
+  addTextSetting(name, desc, placeholder, get, set) {
+    new import_obsidian3.Setting(this.containerEl).setName(name).setDesc(desc).addText(
+      (text) => text.setPlaceholder(placeholder).setValue(get()).onChange((value) => {
+        set(value.trim());
         void this.plugin.saveSettings();
       })
     );
-    new import_obsidian2.Setting(containerEl).setName("License").setHeading();
-    const licenseStatus = this.plugin.settings.licenseStatus;
-    const isPro = this.plugin.settings.isPro && (licenseStatus == null ? void 0 : licenseStatus.valid);
-    const statusDesc = isPro ? `Active${(licenseStatus == null ? void 0 : licenseStatus.customerEmail) ? ` (${licenseStatus.customerEmail})` : ""}${(licenseStatus == null ? void 0 : licenseStatus.expiresAt) ? `, expires ${licenseStatus.expiresAt}` : ""}` : "No active license. Enter your license key and click Validate.";
+  }
+  displayLicense(containerEl) {
+    var _a;
+    new import_obsidian3.Setting(containerEl).setName("License").setHeading();
+    const status = this.plugin.settings.licenseStatus;
+    const active = this.plugin.isPremium();
+    let statusDesc;
+    if (active && (status == null ? void 0 : status.offline)) {
+      const expiry = graceExpiryDate(status);
+      statusDesc = `Active (license server unreachable, grace period until ${expiry ? expiry.toLocaleDateString() : "revalidation"})`;
+    } else if (active) {
+      statusDesc = `Active${(status == null ? void 0 : status.customerEmail) ? ` (${status.customerEmail})` : ""}${(status == null ? void 0 : status.expiresAt) ? `, renews or expires ${new Date(status.expiresAt).toLocaleDateString()}` : ""}`;
+    } else if ((status == null ? void 0 : status.offline) && status.lastValidated) {
+      statusDesc = "Could not reach the license server and the 14-day offline grace period has ended. Premium features are paused until the license can be revalidated.";
+    } else if (status && !status.valid && !status.offline) {
+      statusDesc = `Not active: ${(_a = status.message) != null ? _a : "the key is invalid or expired."}`;
+    } else {
+      statusDesc = "No active license. Enter your license key and click Validate.";
+    }
     containerEl.createEl("p", {
       text: `License status: ${statusDesc}`,
-      cls: isPro ? "mod-success" : "mod-warning"
+      cls: active ? "mod-success" : "mod-warning"
     });
-    new import_obsidian2.Setting(containerEl).setName("License key").setDesc("Enter your license key.").addText(
+    new import_obsidian3.Setting(containerEl).setName("License key").setDesc("Enter your Arcadia Projects license key, then click Validate. Only the key is sent to api.lemonsqueezy.com.").addText(
       (text) => text.setPlaceholder("Xxxx-xxxx-xxxx-xxxx").setValue(this.plugin.settings.licenseKey).onChange((value) => {
-        this.plugin.settings.licenseKey = value.trim();
-        void this.plugin.saveSettings();
+        void this.plugin.setLicenseKey(value.trim());
       })
     ).addButton(
       (btn) => btn.setButtonText("Validate").setCta().onClick(() => {
         void this.validateAndRefresh(btn);
       })
     );
-    new import_obsidian2.Setting(containerEl).addButton(
-      (btn) => btn.setButtonText("Get premium").onClick(() => {
-        window.open("https://arcadia-studio.lemonsqueezy.com", "_blank");
+    new import_obsidian3.Setting(containerEl).setName("Premium subscription").setDesc("Calendar, Gallery and Timeline views, CSV export and saved filter presets. Table and Kanban stay free.").addButton(
+      (btn) => btn.setButtonText("Subscribe").onClick(() => {
+        window.open(STORE_URL, "_blank");
       })
     );
   }
   async validateAndRefresh(btn) {
+    var _a;
     const key = this.plugin.settings.licenseKey.trim();
     if (!key) {
-      new import_obsidian2.Notice("Enter a license key first.");
+      new import_obsidian3.Notice("Enter a license key first.");
       return;
     }
     btn.setButtonText("Checking...").setDisabled(true);
     try {
-      const result = await validateLicense(key);
-      if (result.offline) {
-        new import_obsidian2.Notice("Could not reach the license server. Check your connection and try again. A previously activated license stays active.");
-        return;
+      const status = await this.plugin.refreshLicense();
+      if (status == null ? void 0 : status.offline) {
+        new import_obsidian3.Notice(this.plugin.isPremium() ? "Could not reach the license server. Your license stays active during the offline grace period." : "Could not reach the license server. Check your connection and try again.");
+      } else if (status == null ? void 0 : status.valid) {
+        new import_obsidian3.Notice("License activated. Premium features are unlocked.");
+      } else {
+        new import_obsidian3.Notice(`The license key was not accepted: ${(_a = status == null ? void 0 : status.message) != null ? _a : "it is invalid or expired."}`);
       }
-      this.plugin.settings.licenseStatus = toStoredStatus(result);
-      this.plugin.settings.isPro = result.valid;
-      await this.plugin.saveSettings();
-      new import_obsidian2.Notice(
-        result.valid ? "License activated. Premium features are unlocked." : "The license key is invalid or expired. Check the key and try again."
-      );
       this.display();
     } catch (err) {
-      new import_obsidian2.Notice(`Could not save the license: ${err instanceof Error ? err.message : String(err)}`);
+      new import_obsidian3.Notice(`Could not validate the license: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       btn.setButtonText("Validate").setDisabled(false);
     }
@@ -222,14 +436,14 @@ var ArcadiaProjectsSettingTab = class extends import_obsidian2.PluginSettingTab 
 };
 
 // src/data.ts
-var import_obsidian3 = require("obsidian");
-var ProjectDataManager = class extends import_obsidian3.Events {
+var import_obsidian4 = require("obsidian");
+var ProjectDataManager = class extends import_obsidian4.Events {
   constructor(app, settings) {
     super();
     this.notes = [];
     this.eventRefs = [];
     /** Debounced so bursts of vault events trigger a single rebuild */
-    this.scheduleRefresh = (0, import_obsidian3.debounce)(() => this.refresh(), 150, true);
+    this.scheduleRefresh = (0, import_obsidian4.debounce)(() => this.refresh(), 150, true);
     this.app = app;
     this.settings = settings;
   }
@@ -248,7 +462,7 @@ var ProjectDataManager = class extends import_obsidian3.Events {
     this.eventRefs.push({
       emitter: vault,
       ref: vault.on("create", (file) => {
-        if (file instanceof import_obsidian3.TFile && this.isProjectFile(file)) {
+        if (file instanceof import_obsidian4.TFile && this.isProjectFile(file)) {
           this.scheduleRefresh();
         }
       })
@@ -256,7 +470,7 @@ var ProjectDataManager = class extends import_obsidian3.Events {
     this.eventRefs.push({
       emitter: vault,
       ref: vault.on("delete", (file) => {
-        if (file instanceof import_obsidian3.TFile && this.isProjectFile(file)) {
+        if (file instanceof import_obsidian4.TFile && this.isProjectFile(file)) {
           this.scheduleRefresh();
         }
       })
@@ -264,7 +478,7 @@ var ProjectDataManager = class extends import_obsidian3.Events {
     this.eventRefs.push({
       emitter: vault,
       ref: vault.on("rename", (file, oldPath) => {
-        if (file instanceof import_obsidian3.TFile && (this.isProjectFile(file) || this.isProjectPath(oldPath))) {
+        if (file instanceof import_obsidian4.TFile && (this.isProjectFile(file) || this.isProjectPath(oldPath))) {
           this.scheduleRefresh();
         }
       })
@@ -302,7 +516,7 @@ var ProjectDataManager = class extends import_obsidian3.Events {
     const raw = this.settings.projectFolder.trim();
     if (!raw)
       return "";
-    const cleaned = (0, import_obsidian3.normalizePath)(raw);
+    const cleaned = (0, import_obsidian4.normalizePath)(raw);
     return cleaned === "/" ? "" : cleaned;
   }
   /** Refresh the notes array from vault */
@@ -316,7 +530,7 @@ var ProjectDataManager = class extends import_obsidian3.Events {
     if (!folderPath)
       return [];
     const folder = this.app.vault.getAbstractFileByPath(folderPath);
-    if (!folder || !(folder instanceof import_obsidian3.TFolder))
+    if (!folder || !(folder instanceof import_obsidian4.TFolder))
       return [];
     const notes = [];
     this.collectMarkdownFiles(folder, notes);
@@ -325,10 +539,10 @@ var ProjectDataManager = class extends import_obsidian3.Events {
   /** Recursively collect .md files from a folder */
   collectMarkdownFiles(folder, notes) {
     for (const child of folder.children) {
-      if (child instanceof import_obsidian3.TFile && child.extension === "md") {
+      if (child instanceof import_obsidian4.TFile && child.extension === "md") {
         const note = this.buildProjectNote(child);
         notes.push(note);
-      } else if (child instanceof import_obsidian3.TFolder) {
+      } else if (child instanceof import_obsidian4.TFolder) {
         this.collectMarkdownFiles(child, notes);
       }
     }
@@ -445,10 +659,10 @@ var ProjectDataManager = class extends import_obsidian3.Events {
       throw new Error("Set a project folder in the plugin settings first.");
     }
     const folder = this.app.vault.getAbstractFileByPath(folderPath);
-    if (!(folder instanceof import_obsidian3.TFolder)) {
+    if (!(folder instanceof import_obsidian4.TFolder)) {
       throw new Error(`The folder "${folderPath}" does not exist. Create it or update the project folder setting.`);
     }
-    const filePath = (0, import_obsidian3.normalizePath)(`${folderPath}/${safeTitle}.md`);
+    const filePath = (0, import_obsidian4.normalizePath)(`${folderPath}/${safeTitle}.md`);
     if (this.app.vault.getAbstractFileByPath(filePath)) {
       throw new Error(`A note named "${safeTitle}" already exists in "${folderPath}".`);
     }
@@ -463,75 +677,398 @@ var ProjectDataManager = class extends import_obsidian3.Events {
 };
 
 // src/project-view.ts
-var import_obsidian6 = require("obsidian");
+var import_obsidian13 = require("obsidian");
 
 // src/table-view.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian8 = require("obsidian");
+
+// src/utils.ts
+var import_obsidian5 = require("obsidian");
+function formatValue(val) {
+  if (val == null)
+    return "";
+  if (Array.isArray(val))
+    return val.map((v) => formatValue(v)).join(", ");
+  if (typeof val === "object")
+    return JSON.stringify(val);
+  return String(val);
+}
+function formatPropertyName(key) {
+  if (key === "title")
+    return "Title";
+  return key.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+function parseNoteDate(val) {
+  if (val == null)
+    return null;
+  if (Array.isArray(val))
+    return val.length > 0 ? parseNoteDate(val[0]) : null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : new Date(val.getFullYear(), val.getMonth(), val.getDate());
+  }
+  if (typeof val !== "string" && typeof val !== "number")
+    return null;
+  const match = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(val));
+  if (!match)
+    return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const date = new Date(year, month, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day)
+    return null;
+  return date;
+}
+function dayKey(date) {
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${m}-${d}`;
+}
+function daysBetween(a, b) {
+  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((utcB - utcA) / 864e5);
+}
+function addDays(date, days) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+function openNote(app, file, evt) {
+  void app.workspace.openLinkText(file.path, "", evt ? import_obsidian5.Keymap.isModEvent(evt) : false);
+}
+function emptyMessage(projectFolder, totalNotes, filtered) {
+  if (totalNotes === 0) {
+    return projectFolder.trim() ? `No notes found in "${projectFolder}". Add notes to that folder or update the project folder setting.` : "Set a project folder in the Arcadia Projects settings to get started.";
+  }
+  return filtered ? "No notes match the current filter." : "No notes to show.";
+}
+var IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
+function resolveImageSource(app, raw, note) {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string")
+    return null;
+  let ref = value.trim();
+  if (!ref)
+    return null;
+  const mdImage = /^!?\[[^\]]*\]\(([^)]+)\)$/.exec(ref);
+  if (mdImage)
+    ref = mdImage[1].trim();
+  const wiki = /^!?\[\[([^\]]+)\]\]$/.exec(ref);
+  if (wiki)
+    ref = wiki[1];
+  ref = ref.split("|")[0].split("#")[0].trim();
+  if (!ref)
+    return null;
+  if (/^https?:\/\//i.test(ref))
+    return ref;
+  let linkpath = ref;
+  try {
+    linkpath = decodeURI(ref);
+  } catch (e) {
+  }
+  const file = app.metadataCache.getFirstLinkpathDest(linkpath, note.file.path);
+  if (file && IMAGE_EXTENSIONS.includes(file.extension.toLowerCase())) {
+    return app.vault.getResourcePath(file);
+  }
+  return null;
+}
+function findCoverImage(app, note, coverProperty) {
+  var _a, _b;
+  if (coverProperty) {
+    const fromProperty = resolveImageSource(app, note.properties[coverProperty], note);
+    if (fromProperty)
+      return fromProperty;
+  }
+  const embeds = (_b = (_a = app.metadataCache.getFileCache(note.file)) == null ? void 0 : _a.embeds) != null ? _b : [];
+  for (const embed of embeds) {
+    const target = app.metadataCache.getFirstLinkpathDest(embed.link.split("#")[0], note.file.path);
+    if (target && IMAGE_EXTENSIONS.includes(target.extension.toLowerCase())) {
+      return app.vault.getResourcePath(target);
+    }
+  }
+  return null;
+}
+
+// src/filter-bar.ts
+var import_obsidian6 = require("obsidian");
+var FilterBar = class {
+  constructor(app, parentEl, host, state, options) {
+    this.app = app;
+    this.host = host;
+    this.state = state;
+    this.options = options;
+    this.barEl = parentEl.createDiv({ cls: "arcadia-projects-filter-bar" });
+    this.inputEl = this.barEl.createEl("input", {
+      cls: "arcadia-projects-filter-input",
+      attr: { type: "text", placeholder: "Filter notes...", "aria-label": "Filter notes" }
+    });
+    this.inputEl.value = state.filterQuery;
+    this.inputEl.addEventListener("input", () => {
+      this.state.filterQuery = this.inputEl.value;
+      this.options.onChange();
+    });
+    const premium = host.isPremium();
+    const presetsBtn = this.createButton("bookmark", "Presets", "Filter presets", premium);
+    presetsBtn.addEventListener("click", (e) => {
+      if (!this.host.requirePremium("Saved filter presets"))
+        return;
+      this.showPresetMenu(e);
+    });
+    if (options.onExport) {
+      const onExport = options.onExport;
+      const exportBtn = this.createButton("download", "CSV", "Export visible rows to CSV", premium);
+      exportBtn.addEventListener("click", () => onExport());
+    }
+  }
+  isAttached(containerEl) {
+    return containerEl.contains(this.barEl);
+  }
+  createButton(icon, label, tooltip, premium) {
+    const btn = this.barEl.createEl("button", {
+      cls: "arcadia-projects-bar-button",
+      attr: { "aria-label": tooltip }
+    });
+    (0, import_obsidian6.setIcon)(btn.createSpan({ cls: "arcadia-projects-bar-button-icon" }), icon);
+    btn.createSpan({ cls: "arcadia-projects-bar-button-label", text: label });
+    if (!premium) {
+      const lock = btn.createSpan({ cls: "arcadia-projects-lock-icon" });
+      (0, import_obsidian6.setIcon)(lock, "lock");
+    }
+    return btn;
+  }
+  showPresetMenu(e) {
+    const presets = this.host.settings.filterPresets;
+    const menu = new import_obsidian6.Menu();
+    if (presets.length === 0) {
+      menu.addItem((item) => item.setTitle("No saved presets yet").setDisabled(true));
+    }
+    for (const preset of presets) {
+      menu.addItem((item) => {
+        item.setTitle(`Load "${preset.name}"`).setIcon("filter").onClick(() => this.applyPreset(preset));
+      });
+    }
+    menu.addSeparator();
+    menu.addItem((item) => {
+      item.setTitle("Save current filter and sort...").setIcon("save").onClick(() => {
+        new PresetNameModal(this.app, (name) => {
+          void this.savePreset(name);
+        }).open();
+      });
+    });
+    if (presets.length > 0) {
+      menu.addSeparator();
+      for (const preset of presets) {
+        menu.addItem((item) => {
+          item.setTitle(`Delete "${preset.name}"`).setIcon("trash").onClick(() => {
+            void this.deletePreset(preset.name);
+          });
+        });
+      }
+    }
+    menu.showAtMouseEvent(e);
+  }
+  applyPreset(preset) {
+    this.state.filterQuery = preset.query;
+    this.state.sort = preset.sort ? { ...preset.sort } : null;
+    this.inputEl.value = preset.query;
+    this.options.onPresetApplied();
+    new import_obsidian6.Notice(`Loaded preset "${preset.name}"`);
+  }
+  async savePreset(name) {
+    const preset = {
+      name,
+      query: this.state.filterQuery,
+      sort: this.state.sort ? { ...this.state.sort } : null
+    };
+    const presets = this.host.settings.filterPresets;
+    const index = presets.findIndex((p) => p.name.toLowerCase() === name.toLowerCase());
+    if (index >= 0) {
+      presets[index] = preset;
+    } else {
+      presets.push(preset);
+    }
+    await this.host.persistSettings();
+    const sortText = preset.sort ? `, sorted by ${formatPropertyName(preset.sort.column)} ${preset.sort.direction === "asc" ? "ascending" : "descending"}` : "";
+    new import_obsidian6.Notice(`${index >= 0 ? "Updated" : "Saved"} preset "${name}"${sortText}`);
+  }
+  async deletePreset(name) {
+    const settings = this.host.settings;
+    settings.filterPresets = settings.filterPresets.filter((p) => p.name !== name);
+    await this.host.persistSettings();
+    new import_obsidian6.Notice(`Deleted preset "${name}"`);
+  }
+};
+var PresetNameModal = class extends import_obsidian6.Modal {
+  constructor(app, onSubmit) {
+    super(app);
+    this.name = "";
+    this.onSubmit = onSubmit;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    new import_obsidian6.Setting(contentEl).setName("Save filter preset").setHeading();
+    contentEl.createEl("p", {
+      text: "Saves the current filter text and sort. A preset with the same name is replaced.",
+      cls: "setting-item-description"
+    });
+    new import_obsidian6.Setting(contentEl).setName("Name").addText((text) => {
+      text.setPlaceholder("Preset name").onChange((value) => {
+        this.name = value.trim();
+      });
+      window.setTimeout(() => text.inputEl.focus(), 50);
+      text.inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing)
+          this.submit();
+      });
+    });
+    new import_obsidian6.Setting(contentEl).addButton((btn) => {
+      btn.setButtonText("Save").setCta().onClick(() => this.submit());
+    });
+  }
+  submit() {
+    if (!this.name) {
+      new import_obsidian6.Notice("Enter a preset name first.");
+      return;
+    }
+    this.close();
+    this.onSubmit(this.name);
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/csv-export.ts
+var import_obsidian7 = require("obsidian");
+function csvField(value) {
+  let text = value;
+  if (/^[=+@\t\r]/.test(text) || /^-/.test(text) && !/^-\d+(\.\d+)?$/.test(text)) {
+    text = `'${text}`;
+  }
+  if (/[",\r\n]/.test(text) || text !== value) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+function buildCsv(columns, notes) {
+  const lines = [];
+  lines.push(columns.map((col) => csvField(formatPropertyName(col))).join(","));
+  for (const note of notes) {
+    const cells = columns.map(
+      (col) => csvField(col === "title" ? note.title : formatValue(note.properties[col]))
+    );
+    lines.push(cells.join(","));
+  }
+  return "\uFEFF" + lines.join("\r\n") + "\r\n";
+}
+function timestamp() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+async function exportTableToCsv(app, exportFolder, columns, notes) {
+  if (notes.length === 0) {
+    new import_obsidian7.Notice("There are no rows to export. Clear the filter or add notes first.");
+    return;
+  }
+  try {
+    const folderPath = exportFolder.trim() ? (0, import_obsidian7.normalizePath)(exportFolder.trim()) : "";
+    if (folderPath && folderPath !== "/") {
+      const existing = app.vault.getAbstractFileByPath(folderPath);
+      if (!existing) {
+        await app.vault.createFolder(folderPath);
+      } else if (!(existing instanceof import_obsidian7.TFolder)) {
+        throw new Error(`"${folderPath}" is a file, not a folder. Change the export folder setting.`);
+      }
+    }
+    const prefix = folderPath && folderPath !== "/" ? `${folderPath}/` : "";
+    let path = (0, import_obsidian7.normalizePath)(`${prefix}Arcadia Projects export ${timestamp()}.csv`);
+    let counter = 2;
+    while (app.vault.getAbstractFileByPath(path)) {
+      path = (0, import_obsidian7.normalizePath)(`${prefix}Arcadia Projects export ${timestamp()} (${counter}).csv`);
+      counter++;
+    }
+    await app.vault.create(path, buildCsv(columns, notes));
+    new import_obsidian7.Notice(`Exported ${notes.length} ${notes.length === 1 ? "row" : "rows"} and ${columns.length} columns to "${path}".`);
+  } catch (err) {
+    new import_obsidian7.Notice(`Could not export the CSV: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// src/table-view.ts
 var TableView = class {
-  constructor(app, containerEl, dataManager, settings) {
-    this.sortState = null;
-    this.filterQuery = "";
-    this.filterInputEl = null;
+  constructor(app, containerEl, dataManager, host, state) {
+    this.filterBar = null;
     /** Debounced so the table is not rebuilt on every keystroke */
-    this.scheduleRenderTable = (0, import_obsidian4.debounce)(() => this.renderTable(), 150, true);
+    this.scheduleRenderTable = (0, import_obsidian8.debounce)(() => this.renderTable(), 150, true);
     this.app = app;
     this.containerEl = containerEl;
     this.dataManager = dataManager;
-    this.settings = settings;
+    this.host = host;
+    this.state = state;
   }
   render() {
-    if (this.filterInputEl && this.containerEl.contains(this.filterInputEl)) {
+    var _a;
+    if ((_a = this.filterBar) == null ? void 0 : _a.isAttached(this.containerEl)) {
       this.renderTable();
       return;
     }
     this.containerEl.empty();
     this.containerEl.addClass("arcadia-projects-table-container");
-    const filterBar = this.containerEl.createDiv({ cls: "arcadia-projects-filter-bar" });
-    this.filterInputEl = filterBar.createEl("input", {
-      cls: "arcadia-projects-filter-input",
-      attr: { type: "text", placeholder: "Filter notes..." }
-    });
-    this.filterInputEl.value = this.filterQuery;
-    this.filterInputEl.addEventListener("input", () => {
-      this.filterQuery = this.filterInputEl.value;
-      this.scheduleRenderTable();
+    this.filterBar = new FilterBar(this.app, this.containerEl, this.host, this.state, {
+      onChange: () => this.scheduleRenderTable(),
+      onPresetApplied: () => this.renderTable(),
+      onExport: () => {
+        void this.exportCsv();
+      }
     });
     this.containerEl.createDiv({ cls: "arcadia-projects-table-wrapper" });
     this.renderTable();
+  }
+  /** Rows and columns exactly as the table shows them right now. */
+  getVisibleData() {
+    let notes = this.dataManager.getFilteredNotes(this.state.filterQuery);
+    notes = this.dataManager.getSortedNotes(notes, this.state.sort);
+    const columns = ["title", ...this.dataManager.getAllPropertyKeys()];
+    return { columns, notes };
+  }
+  async exportCsv() {
+    if (!this.host.requirePremium("CSV export"))
+      return;
+    const { columns, notes } = this.getVisibleData();
+    await exportTableToCsv(this.app, this.host.settings.exportFolder, columns, notes);
   }
   renderTable() {
     const wrapper = this.containerEl.querySelector(".arcadia-projects-table-wrapper");
     if (!(wrapper instanceof HTMLElement))
       return;
     wrapper.empty();
-    let notes = this.dataManager.getFilteredNotes(this.filterQuery);
-    notes = this.dataManager.getSortedNotes(notes, this.sortState);
+    const { columns, notes } = this.getVisibleData();
     if (notes.length === 0) {
       const empty = wrapper.createDiv({ cls: "arcadia-projects-empty" });
-      let message = "No notes match the current filter.";
-      if (this.dataManager.getNotes().length === 0) {
-        message = this.settings.projectFolder.trim() ? `No notes found in "${this.settings.projectFolder}". Add notes to that folder or update the project folder setting.` : "Set a project folder in the Arcadia Projects settings to get started.";
-      }
-      empty.setText(message);
+      empty.setText(emptyMessage(
+        this.host.settings.projectFolder,
+        this.dataManager.getNotes().length,
+        true
+      ));
       return;
     }
-    const allKeys = this.dataManager.getAllPropertyKeys();
-    const columns = ["title", ...allKeys];
     const table = wrapper.createEl("table", { cls: "arcadia-projects-table" });
     const thead = table.createEl("thead");
     const headerRow = thead.createEl("tr");
     for (const col of columns) {
       const th = headerRow.createEl("th", { cls: "arcadia-projects-th" });
       const headerContent = th.createDiv({ cls: "arcadia-projects-th-content" });
-      headerContent.createSpan({ text: this.formatColumnName(col) });
-      if (this.sortState && this.sortState.column === col) {
+      headerContent.createSpan({ text: formatPropertyName(col) });
+      const sort = this.state.sort;
+      if (sort && sort.column === col) {
         const sortIcon = headerContent.createSpan({ cls: "arcadia-projects-sort-icon" });
-        sortIcon.setText(this.sortState.direction === "asc" ? " \u25B2" : " \u25BC");
+        sortIcon.setText(sort.direction === "asc" ? " \u25B2" : " \u25BC");
       }
       th.addEventListener("click", () => {
         this.toggleSort(col);
       });
     }
+    const statusProperty = this.host.settings.statusProperty;
     const tbody = table.createEl("tbody");
     for (const note of notes) {
       const row = tbody.createEl("tr", { cls: "arcadia-projects-row" });
@@ -544,13 +1081,13 @@ var TableView = class {
           });
           link.addEventListener("click", (e) => {
             e.preventDefault();
-            void this.app.workspace.openLinkText(note.file.path, "", false);
+            openNote(this.app, note.file, e);
           });
         } else {
           const val = note.properties[col];
-          td.setText(this.formatCellValue(val));
-          if (col === this.settings.statusProperty && val != null) {
-            const statusStr = typeof val === "object" ? JSON.stringify(val) : String(val);
+          td.setText(formatValue(val));
+          if (col === statusProperty && val != null) {
+            const statusStr = formatValue(val);
             td.addClass(`arcadia-projects-status-${statusStr.toLowerCase().replace(/\s+/g, "-")}`);
           }
         }
@@ -558,41 +1095,28 @@ var TableView = class {
     }
   }
   toggleSort(column) {
-    if (this.sortState && this.sortState.column === column) {
-      if (this.sortState.direction === "asc") {
-        this.sortState.direction = "desc";
+    const sort = this.state.sort;
+    if (sort && sort.column === column) {
+      if (sort.direction === "asc") {
+        this.state.sort = { column, direction: "desc" };
       } else {
-        this.sortState = null;
+        this.state.sort = null;
       }
     } else {
-      this.sortState = { column, direction: "asc" };
+      this.state.sort = { column, direction: "asc" };
     }
     this.renderTable();
   }
-  formatColumnName(key) {
-    if (key === "title")
-      return "Title";
-    return key.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-  }
-  formatCellValue(val) {
-    if (val == null)
-      return "";
-    if (Array.isArray(val))
-      return val.join(", ");
-    if (typeof val === "object")
-      return JSON.stringify(val);
-    return String(val);
-  }
   destroy() {
     this.scheduleRenderTable.cancel();
-    this.filterInputEl = null;
+    this.filterBar = null;
     this.containerEl.empty();
     this.containerEl.removeClass("arcadia-projects-table-container");
   }
 };
 
 // src/kanban-view.ts
-var import_obsidian5 = require("obsidian");
+var import_obsidian9 = require("obsidian");
 var KanbanView = class {
   constructor(app, containerEl, dataManager, settings) {
     this.draggedNote = null;
@@ -729,7 +1253,7 @@ var KanbanView = class {
   /** Write the new status to the note's frontmatter, skipping no-op moves */
   async moveNote(note, statusVal) {
     if (!this.settings.statusProperty) {
-      new import_obsidian5.Notice("Set a status property in the Arcadia Projects settings first.");
+      new import_obsidian9.Notice("Set a status property in the Arcadia Projects settings first.");
       return;
     }
     const current = note.properties[this.settings.statusProperty];
@@ -742,14 +1266,14 @@ var KanbanView = class {
         statusVal
       );
     } catch (err) {
-      new import_obsidian5.Notice(
+      new import_obsidian9.Notice(
         `Could not move "${note.title}": ${err instanceof Error ? err.message : String(err)}`
       );
     }
   }
   /** Menu listing the configured columns so a card can be moved without dragging */
   showMoveMenu(note, e) {
-    const menu = new import_obsidian5.Menu();
+    const menu = new import_obsidian9.Menu();
     const current = note.properties[this.settings.statusProperty];
     const currentVal = current != null ? String(current).trim() : "";
     for (const statusVal of this.settings.statusValues) {
@@ -783,7 +1307,7 @@ var KanbanView = class {
     this.containerEl.removeClass("arcadia-projects-kanban-container");
   }
 };
-var CreateNoteModal = class extends import_obsidian5.Modal {
+var CreateNoteModal = class extends import_obsidian9.Modal {
   constructor(app, dataManager, settings, statusVal) {
     super(app);
     this.noteTitle = "";
@@ -795,8 +1319,8 @@ var CreateNoteModal = class extends import_obsidian5.Modal {
   async onOpen() {
     await Promise.resolve();
     const { contentEl } = this;
-    new import_obsidian5.Setting(contentEl).setName("Create new note").setHeading();
-    new import_obsidian5.Setting(contentEl).setName("Title").addText((text) => {
+    new import_obsidian9.Setting(contentEl).setName("Create new note").setHeading();
+    new import_obsidian9.Setting(contentEl).setName("Title").addText((text) => {
       text.setPlaceholder("Note title").onChange((value) => {
         this.noteTitle = value.trim();
       });
@@ -807,7 +1331,7 @@ var CreateNoteModal = class extends import_obsidian5.Modal {
         }
       });
     });
-    new import_obsidian5.Setting(contentEl).addButton((btn) => {
+    new import_obsidian9.Setting(contentEl).addButton((btn) => {
       btn.setButtonText("Create").setCta().onClick(() => {
         void this.createNote();
       });
@@ -815,7 +1339,7 @@ var CreateNoteModal = class extends import_obsidian5.Modal {
   }
   async createNote() {
     if (!this.noteTitle) {
-      new import_obsidian5.Notice("Enter a note title first.");
+      new import_obsidian9.Notice("Enter a note title first.");
       return;
     }
     if (this.creating)
@@ -827,10 +1351,10 @@ var CreateNoteModal = class extends import_obsidian5.Modal {
         properties[this.settings.statusProperty] = this.statusVal;
       }
       const file = await this.dataManager.createNote(this.noteTitle, properties);
-      new import_obsidian5.Notice(`Created "${file.basename}"`);
+      new import_obsidian9.Notice(`Created "${file.basename}"`);
       this.close();
     } catch (err) {
-      new import_obsidian5.Notice(`Could not create the note: ${err instanceof Error ? err.message : String(err)}`);
+      new import_obsidian9.Notice(`Could not create the note: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.creating = false;
     }
@@ -840,17 +1364,461 @@ var CreateNoteModal = class extends import_obsidian5.Modal {
   }
 };
 
-// src/project-view.ts
-var ProjectView = class extends import_obsidian6.ItemView {
-  constructor(leaf, settings, dataManager) {
-    super(leaf);
-    this.tableView = null;
-    this.kanbanView = null;
-    this.contentContainerEl = null;
-    this.settings = settings;
+// src/calendar-view.ts
+var import_obsidian10 = require("obsidian");
+var MAX_CHIPS_PER_DAY = 3;
+var CalendarView = class {
+  constructor(app, containerEl, dataManager, host, state) {
+    this.app = app;
+    this.containerEl = containerEl;
     this.dataManager = dataManager;
-    this.currentMode = settings.defaultView;
-    this.dataChangedHandler = () => this.renderCurrentView();
+    this.host = host;
+    this.state = state;
+  }
+  get dateProperty() {
+    const settings = this.host.settings;
+    return settings.calendarDateProperty.trim() || settings.dateProperty.trim();
+  }
+  render() {
+    this.containerEl.empty();
+    this.containerEl.addClass("arcadia-projects-calendar-container");
+    const allNotes = this.dataManager.getNotes();
+    if (allNotes.length === 0) {
+      this.containerEl.createDiv({
+        cls: "arcadia-projects-empty",
+        text: emptyMessage(this.host.settings.projectFolder, 0, false)
+      });
+      return;
+    }
+    const month = this.state.calendarMonth;
+    const property = this.dateProperty;
+    const byDay = /* @__PURE__ */ new Map();
+    let undated = 0;
+    for (const note of allNotes) {
+      const date = property ? parseNoteDate(note.properties[property]) : null;
+      if (!date) {
+        undated++;
+        continue;
+      }
+      const key = dayKey(date);
+      const list = byDay.get(key);
+      if (list)
+        list.push(note);
+      else
+        byDay.set(key, [note]);
+    }
+    for (const list of byDay.values()) {
+      list.sort((a, b) => a.title.localeCompare(b.title, void 0, { numeric: true }));
+    }
+    this.renderHeader(month, property, undated);
+    this.renderGrid(month, byDay);
+  }
+  renderHeader(month, property, undated) {
+    const header = this.containerEl.createDiv({ cls: "arcadia-projects-calendar-header" });
+    const nav = header.createDiv({ cls: "arcadia-projects-calendar-nav" });
+    const prev = nav.createEl("button", { cls: "arcadia-projects-bar-button", attr: { "aria-label": "Previous month" } });
+    (0, import_obsidian10.setIcon)(prev, "chevron-left");
+    prev.addEventListener("click", () => this.shiftMonth(-1));
+    const today = nav.createEl("button", { cls: "arcadia-projects-bar-button", text: "Today" });
+    today.addEventListener("click", () => {
+      const now = new Date();
+      this.state.calendarMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+      this.render();
+    });
+    const next = nav.createEl("button", { cls: "arcadia-projects-bar-button", attr: { "aria-label": "Next month" } });
+    (0, import_obsidian10.setIcon)(next, "chevron-right");
+    next.addEventListener("click", () => this.shiftMonth(1));
+    header.createDiv({
+      cls: "arcadia-projects-calendar-title",
+      text: (0, import_obsidian10.moment)(month).format("MMMM YYYY")
+    });
+    const meta = header.createDiv({ cls: "arcadia-projects-calendar-meta" });
+    const select = meta.createEl("select", {
+      cls: "dropdown arcadia-projects-calendar-property",
+      attr: { "aria-label": "Date property" }
+    });
+    const keys = new Set(this.dataManager.getAllPropertyKeys());
+    if (property)
+      keys.add(property);
+    for (const key of Array.from(keys).sort()) {
+      select.createEl("option", { value: key, text: formatPropertyName(key) });
+    }
+    select.value = property;
+    select.addEventListener("change", () => {
+      this.host.settings.calendarDateProperty = select.value;
+      void this.host.persistSettings();
+      this.render();
+    });
+    if (undated > 0) {
+      meta.createSpan({
+        cls: "arcadia-projects-calendar-undated",
+        text: `${undated} without a date`
+      });
+    }
+  }
+  shiftMonth(delta) {
+    const current = this.state.calendarMonth;
+    this.state.calendarMonth = new Date(current.getFullYear(), current.getMonth() + delta, 1);
+    this.render();
+  }
+  renderGrid(month, byDay) {
+    var _a;
+    const grid = this.containerEl.createDiv({ cls: "arcadia-projects-calendar-grid" });
+    const firstDayOfWeek = import_obsidian10.moment.localeData().firstDayOfWeek();
+    const weekdays = import_obsidian10.moment.weekdaysShort();
+    for (let i = 0; i < 7; i++) {
+      grid.createDiv({
+        cls: "arcadia-projects-calendar-weekday",
+        text: weekdays[(firstDayOfWeek + i) % 7]
+      });
+    }
+    const offset = (month.getDay() - firstDayOfWeek + 7) % 7;
+    const start = addDays(month, -offset);
+    const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+    const weeks = Math.ceil((offset + daysInMonth) / 7);
+    const todayKey = dayKey(new Date());
+    for (let i = 0; i < weeks * 7; i++) {
+      const date = addDays(start, i);
+      const key = dayKey(date);
+      const cell = grid.createDiv({ cls: "arcadia-projects-calendar-day" });
+      if (date.getMonth() !== month.getMonth())
+        cell.addClass("is-outside-month");
+      if (key === todayKey)
+        cell.addClass("is-today");
+      cell.createDiv({ cls: "arcadia-projects-calendar-day-number", text: String(date.getDate()) });
+      const notes = (_a = byDay.get(key)) != null ? _a : [];
+      const shown = notes.slice(0, MAX_CHIPS_PER_DAY);
+      for (const note of shown) {
+        const chip = cell.createEl("a", {
+          cls: "arcadia-projects-calendar-chip arcadia-projects-note-link",
+          text: note.title,
+          attr: { "aria-label": note.title }
+        });
+        chip.addEventListener("click", (e) => {
+          e.preventDefault();
+          openNote(this.app, note.file, e);
+        });
+      }
+      if (notes.length > shown.length) {
+        const more = cell.createEl("a", {
+          cls: "arcadia-projects-calendar-more",
+          text: `+${notes.length - shown.length} more`
+        });
+        more.addEventListener("click", (e) => {
+          e.preventDefault();
+          const menu = new import_obsidian10.Menu();
+          for (const note of notes) {
+            menu.addItem((item) => item.setTitle(note.title).setIcon("file-text").onClick((evt) => openNote(this.app, note.file, evt instanceof MouseEvent ? evt : void 0)));
+          }
+          menu.showAtMouseEvent(e);
+        });
+      }
+    }
+  }
+  destroy() {
+    this.containerEl.empty();
+    this.containerEl.removeClass("arcadia-projects-calendar-container");
+  }
+};
+
+// src/gallery-view.ts
+var import_obsidian11 = require("obsidian");
+var GalleryView = class {
+  constructor(app, containerEl, dataManager, host, state) {
+    this.filterBar = null;
+    this.scheduleRenderCards = (0, import_obsidian11.debounce)(() => this.renderCards(), 150, true);
+    this.app = app;
+    this.containerEl = containerEl;
+    this.dataManager = dataManager;
+    this.host = host;
+    this.state = state;
+  }
+  render() {
+    var _a;
+    if ((_a = this.filterBar) == null ? void 0 : _a.isAttached(this.containerEl)) {
+      this.renderCards();
+      return;
+    }
+    this.containerEl.empty();
+    this.containerEl.addClass("arcadia-projects-gallery-container");
+    this.filterBar = new FilterBar(this.app, this.containerEl, this.host, this.state, {
+      onChange: () => this.scheduleRenderCards(),
+      onPresetApplied: () => this.renderCards()
+    });
+    this.containerEl.createDiv({ cls: "arcadia-projects-gallery-wrapper" });
+    this.renderCards();
+  }
+  renderCards() {
+    const wrapper = this.containerEl.querySelector(".arcadia-projects-gallery-wrapper");
+    if (!(wrapper instanceof HTMLElement))
+      return;
+    wrapper.empty();
+    let notes = this.dataManager.getFilteredNotes(this.state.filterQuery);
+    notes = this.dataManager.getSortedNotes(notes, this.state.sort);
+    if (notes.length === 0) {
+      wrapper.createDiv({
+        cls: "arcadia-projects-empty",
+        text: emptyMessage(this.host.settings.projectFolder, this.dataManager.getNotes().length, true)
+      });
+      return;
+    }
+    const grid = wrapper.createDiv({ cls: "arcadia-projects-gallery-grid" });
+    for (const note of notes) {
+      this.renderCard(grid, note);
+    }
+  }
+  renderCard(grid, note) {
+    const settings = this.host.settings;
+    const card = grid.createDiv({ cls: "arcadia-projects-gallery-card" });
+    card.setAttribute("role", "link");
+    card.setAttribute("tabindex", "0");
+    card.setAttribute("aria-label", note.title);
+    card.addEventListener("click", (e) => openNote(this.app, note.file, e));
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter")
+        openNote(this.app, note.file);
+    });
+    const cover = card.createDiv({ cls: "arcadia-projects-gallery-cover" });
+    const src = findCoverImage(this.app, note, settings.galleryCoverProperty.trim());
+    if (src) {
+      const img = cover.createEl("img", { attr: { src, alt: "", loading: "lazy" } });
+      img.addEventListener("error", () => {
+        img.remove();
+        cover.addClass("is-placeholder");
+        (0, import_obsidian11.setIcon)(cover, "image-off");
+      });
+    } else {
+      cover.addClass("is-placeholder");
+      (0, import_obsidian11.setIcon)(cover, "file-text");
+    }
+    const body = card.createDiv({ cls: "arcadia-projects-gallery-body" });
+    body.createDiv({ cls: "arcadia-projects-gallery-title", text: note.title });
+    const fields = body.createDiv({ cls: "arcadia-projects-gallery-fields" });
+    for (const field of settings.cardFields) {
+      if (field === settings.galleryCoverProperty)
+        continue;
+      const raw = note.properties[field];
+      if (raw == null || raw === "")
+        continue;
+      const row = fields.createDiv({ cls: "arcadia-projects-gallery-field" });
+      row.createSpan({ cls: "arcadia-projects-gallery-field-label", text: `${formatPropertyName(field)}: ` });
+      row.createSpan({ cls: "arcadia-projects-gallery-field-value", text: formatValue(raw) });
+    }
+  }
+  destroy() {
+    this.scheduleRenderCards.cancel();
+    this.filterBar = null;
+    this.containerEl.empty();
+    this.containerEl.removeClass("arcadia-projects-gallery-container");
+  }
+};
+
+// src/timeline-view.ts
+var import_obsidian12 = require("obsidian");
+var PX_PER_DAY = {
+  day: 32,
+  week: 10,
+  month: 3
+};
+function isPlausible(date) {
+  return date !== null && date.getFullYear() >= 1900 && date.getFullYear() < 2200;
+}
+var TimelineView = class {
+  constructor(app, containerEl, dataManager, host, state) {
+    /** Scale the last chart was drawn at, to keep the scroll position on data refreshes. */
+    this.renderedScale = null;
+    this.app = app;
+    this.containerEl = containerEl;
+    this.dataManager = dataManager;
+    this.host = host;
+    this.state = state;
+  }
+  get startProperty() {
+    return this.host.settings.timelineStartProperty.trim();
+  }
+  get endProperty() {
+    const settings = this.host.settings;
+    return settings.timelineEndProperty.trim() || settings.dateProperty.trim();
+  }
+  render() {
+    const oldScroller = this.containerEl.querySelector(".arcadia-projects-timeline-scroller");
+    const previousScroll = oldScroller instanceof HTMLElement && this.renderedScale === this.state.timelineScale ? { left: oldScroller.scrollLeft, top: oldScroller.scrollTop } : null;
+    this.containerEl.empty();
+    this.containerEl.addClass("arcadia-projects-timeline-container");
+    const allNotes = this.dataManager.getNotes();
+    if (allNotes.length === 0) {
+      this.containerEl.createDiv({
+        cls: "arcadia-projects-empty",
+        text: emptyMessage(this.host.settings.projectFolder, 0, false)
+      });
+      return;
+    }
+    const items = [];
+    let undated = 0;
+    for (const note of allNotes) {
+      const rawStart = this.startProperty ? parseNoteDate(note.properties[this.startProperty]) : null;
+      const rawEnd = this.endProperty ? parseNoteDate(note.properties[this.endProperty]) : null;
+      const start = isPlausible(rawStart) ? rawStart : null;
+      const end = isPlausible(rawEnd) ? rawEnd : null;
+      if (!start && !end) {
+        undated++;
+        continue;
+      }
+      let s = start != null ? start : end;
+      let e = end != null ? end : start;
+      if (e < s)
+        [s, e] = [e, s];
+      items.push({ note, start: s, end: e });
+    }
+    items.sort((a, b) => a.start.getTime() - b.start.getTime() || a.end.getTime() - b.end.getTime());
+    this.renderHeader(undated);
+    if (items.length === 0) {
+      this.containerEl.createDiv({
+        cls: "arcadia-projects-empty",
+        text: `No notes have a "${this.startProperty || this.endProperty}" or "${this.endProperty}" date. Set the timeline properties in the plugin settings.`
+      });
+      return;
+    }
+    this.renderChart(items, previousScroll);
+    this.renderedScale = this.state.timelineScale;
+  }
+  renderHeader(undated) {
+    const header = this.containerEl.createDiv({ cls: "arcadia-projects-timeline-header" });
+    const scales = header.createDiv({ cls: "arcadia-projects-timeline-scales" });
+    for (const scale of ["day", "week", "month"]) {
+      const btn = scales.createEl("button", {
+        cls: "arcadia-projects-bar-button",
+        text: scale.charAt(0).toUpperCase() + scale.slice(1)
+      });
+      if (scale === this.state.timelineScale)
+        btn.addClass("is-active");
+      btn.addEventListener("click", () => {
+        this.state.timelineScale = scale;
+        this.render();
+      });
+    }
+    const todayBtn = header.createEl("button", { cls: "arcadia-projects-bar-button", attr: { "aria-label": "Scroll to today" } });
+    (0, import_obsidian12.setIcon)(todayBtn, "locate");
+    todayBtn.addEventListener("click", () => this.scrollToToday());
+    const meta = header.createDiv({ cls: "arcadia-projects-calendar-meta" });
+    meta.createSpan({
+      text: `${formatPropertyName(this.startProperty || "start")} to ${formatPropertyName(this.endProperty || "end")}`
+    });
+    if (undated > 0) {
+      meta.createSpan({ cls: "arcadia-projects-calendar-undated", text: `${undated} without dates` });
+    }
+  }
+  renderChart(items, previousScroll) {
+    const px = PX_PER_DAY[this.state.timelineScale];
+    let min = items[0].start;
+    let max = items[0].end;
+    for (const item of items) {
+      if (item.start < min)
+        min = item.start;
+      if (item.end > max)
+        max = item.end;
+    }
+    const rangeStart = new Date(min.getFullYear(), min.getMonth(), 1);
+    const rangeEnd = new Date(max.getFullYear(), max.getMonth() + 1, 0);
+    const totalDays = daysBetween(rangeStart, rangeEnd) + 1;
+    const trackWidth = totalDays * px;
+    const scroller = this.containerEl.createDiv({ cls: "arcadia-projects-timeline-scroller" });
+    const inner = scroller.createDiv({ cls: "arcadia-projects-timeline-inner" });
+    const headRow = inner.createDiv({ cls: "arcadia-projects-timeline-row arcadia-projects-timeline-head" });
+    headRow.createDiv({ cls: "arcadia-projects-timeline-label", text: "Note" });
+    const headTrack = headRow.createDiv({ cls: "arcadia-projects-timeline-track" });
+    headTrack.setCssStyles({ width: `${trackWidth}px` });
+    let cursor = new Date(rangeStart);
+    while (cursor <= rangeEnd) {
+      const monthEnd = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0);
+      const left = daysBetween(rangeStart, cursor) * px;
+      const width = (daysBetween(cursor, monthEnd) + 1) * px;
+      const label = headTrack.createDiv({ cls: "arcadia-projects-timeline-month" });
+      label.setCssStyles({ left: `${left}px`, width: `${width}px` });
+      label.setText((0, import_obsidian12.moment)(cursor).format(width < 60 ? "MMM" : "MMM YYYY"));
+      cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
+    }
+    const today = new Date();
+    const todayOffset = daysBetween(rangeStart, new Date(today.getFullYear(), today.getMonth(), today.getDate()));
+    const showToday = todayOffset >= 0 && todayOffset < totalDays;
+    for (const item of items) {
+      const row = inner.createDiv({ cls: "arcadia-projects-timeline-row" });
+      const label = row.createEl("a", {
+        cls: "arcadia-projects-timeline-label arcadia-projects-note-link",
+        text: item.note.title,
+        attr: { "aria-label": item.note.title }
+      });
+      label.addEventListener("click", (e) => {
+        e.preventDefault();
+        openNote(this.app, item.note.file, e);
+      });
+      const track = row.createDiv({ cls: "arcadia-projects-timeline-track" });
+      track.setCssStyles({ width: `${trackWidth}px` });
+      if (showToday) {
+        const line = track.createDiv({ cls: "arcadia-projects-timeline-today" });
+        line.setCssStyles({ left: `${todayOffset * px + px / 2}px` });
+      }
+      const days = daysBetween(item.start, item.end) + 1;
+      const bar = track.createDiv({ cls: "arcadia-projects-timeline-bar" });
+      bar.setCssStyles({
+        left: `${daysBetween(rangeStart, item.start) * px}px`,
+        width: `${Math.max(days * px, 6)}px`
+      });
+      const range = days === 1 ? (0, import_obsidian12.moment)(item.start).format("ll") : `${(0, import_obsidian12.moment)(item.start).format("ll")} to ${(0, import_obsidian12.moment)(item.end).format("ll")}`;
+      bar.setAttribute("aria-label", `${item.note.title}: ${range}`);
+      if (days * px >= 40)
+        bar.setText(item.note.title);
+      bar.addEventListener("click", (e) => openNote(this.app, item.note.file, e));
+    }
+    scroller.dataset.todayLeft = showToday ? String(todayOffset * px) : "";
+    if (previousScroll) {
+      scroller.scrollLeft = previousScroll.left;
+      scroller.scrollTop = previousScroll.top;
+    } else if (showToday) {
+      window.requestAnimationFrame(() => this.scrollToToday());
+    }
+  }
+  scrollToToday() {
+    const scroller = this.containerEl.querySelector(".arcadia-projects-timeline-scroller");
+    if (!(scroller instanceof HTMLElement))
+      return;
+    const left = scroller.dataset.todayLeft;
+    if (!left)
+      return;
+    scroller.scrollLeft = Math.max(0, Number(left) - scroller.clientWidth / 3);
+  }
+  destroy() {
+    this.renderedScale = null;
+    this.containerEl.empty();
+    this.containerEl.removeClass("arcadia-projects-timeline-container");
+  }
+};
+
+// src/project-view.ts
+var TABS = [
+  { mode: "table", label: "Table", icon: "table" },
+  { mode: "kanban", label: "Kanban", icon: "columns" },
+  { mode: "calendar", label: "Calendar", icon: "calendar" },
+  { mode: "gallery", label: "Gallery", icon: "layout-grid" },
+  { mode: "timeline", label: "Timeline", icon: "calendar-range" }
+];
+var ProjectView = class extends import_obsidian13.ItemView {
+  constructor(leaf, host, dataManager) {
+    super(leaf);
+    this.subView = null;
+    this.subViewMode = null;
+    this.contentContainerEl = null;
+    this.tabEls = /* @__PURE__ */ new Map();
+    this.host = host;
+    this.dataManager = dataManager;
+    this.currentMode = this.allowedMode(host.settings.defaultView);
+    const now = new Date();
+    this.state = {
+      filterQuery: "",
+      sort: null,
+      calendarMonth: new Date(now.getFullYear(), now.getMonth(), 1),
+      timelineScale: "week"
+    };
   }
   getViewType() {
     return VIEW_TYPE_ARCADIA_PROJECTS;
@@ -868,105 +1836,124 @@ var ProjectView = class extends import_obsidian6.ItemView {
     container.addClass("arcadia-projects-root");
     const toolbar = container.createDiv({ cls: "arcadia-projects-toolbar" });
     const tabs = toolbar.createDiv({ cls: "arcadia-projects-tabs" });
-    const tableTab = tabs.createDiv({ cls: "arcadia-projects-tab" });
-    (0, import_obsidian6.setIcon)(tableTab.createSpan({ cls: "arcadia-projects-tab-icon" }), "table");
-    tableTab.createSpan({ text: "Table" });
-    this.registerDomEvent(tableTab, "click", () => this.switchView("table"));
-    const kanbanTab = tabs.createDiv({ cls: "arcadia-projects-tab" });
-    (0, import_obsidian6.setIcon)(kanbanTab.createSpan({ cls: "arcadia-projects-tab-icon" }), "columns");
-    kanbanTab.createSpan({ text: "Kanban" });
-    this.registerDomEvent(kanbanTab, "click", () => this.switchView("kanban"));
+    for (const def of TABS) {
+      const tab = tabs.createDiv({
+        cls: "arcadia-projects-tab",
+        attr: { "aria-label": def.label, role: "button", tabindex: "0" }
+      });
+      (0, import_obsidian13.setIcon)(tab.createSpan({ cls: "arcadia-projects-tab-icon" }), def.icon);
+      tab.createSpan({ cls: "arcadia-projects-tab-label", text: def.label });
+      if (isPremiumView(def.mode)) {
+        (0, import_obsidian13.setIcon)(tab.createSpan({ cls: "arcadia-projects-lock-icon" }), "lock");
+      }
+      this.registerDomEvent(tab, "click", () => this.switchView(def.mode));
+      this.registerDomEvent(tab, "keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          this.switchView(def.mode);
+        }
+      });
+      this.tabEls.set(def.mode, tab);
+    }
     const refreshBtn = toolbar.createDiv({ cls: "arcadia-projects-refresh-btn" });
-    (0, import_obsidian6.setIcon)(refreshBtn, "refresh-cw");
+    (0, import_obsidian13.setIcon)(refreshBtn, "refresh-cw");
     refreshBtn.setAttribute("aria-label", "Refresh");
     this.registerDomEvent(refreshBtn, "click", () => {
       this.dataManager.refresh();
     });
     this.contentContainerEl = container.createDiv({ cls: "arcadia-projects-content" });
-    this.registerEvent(this.dataManager.on("data-changed", this.dataChangedHandler));
+    this.registerEvent(this.dataManager.on("data-changed", () => this.renderCurrentView()));
     this.dataManager.refresh();
     this.updateTabStates();
   }
   async onClose() {
     await Promise.resolve();
-    this.destroyViews();
+    this.destroySubView();
   }
+  /** Switches views; a premium view without an active license opens the premium modal instead. */
   switchView(mode) {
+    const featureName = PREMIUM_VIEW_NAMES[mode];
+    if (featureName && !this.host.requirePremium(featureName))
+      return;
     this.currentMode = mode;
     this.updateTabStates();
     this.renderCurrentView();
   }
-  updateSettings(settings) {
-    this.settings = settings;
-    this.destroyViews();
+  updateSettings() {
+    this.destroySubView();
+  }
+  /** Called when the license status changes: refresh locks and leave premium views if needed. */
+  refreshLicenseState() {
+    this.destroySubView();
+    this.renderCurrentView();
+  }
+  /** Falls back to the free Table view when a premium view is not available. */
+  allowedMode(mode) {
+    if (!TABS.some((t) => t.mode === mode))
+      return "table";
+    return isPremiumView(mode) && !this.host.isPremium() ? "table" : mode;
   }
   updateTabStates() {
-    const tabs = this.containerEl.querySelectorAll(".arcadia-projects-tab");
-    tabs.forEach((tab, index) => {
-      if (index === 0 && this.currentMode === "table" || index === 1 && this.currentMode === "kanban") {
-        tab.addClass("arcadia-projects-tab-active");
-      } else {
-        tab.removeClass("arcadia-projects-tab-active");
-      }
-    });
+    const premium = this.host.isPremium();
+    for (const [mode, tab] of this.tabEls) {
+      tab.toggleClass("arcadia-projects-tab-active", mode === this.currentMode);
+      tab.toggleClass("is-locked", isPremiumView(mode) && !premium);
+    }
+  }
+  createSubView(mode, el) {
+    switch (mode) {
+      case "kanban":
+        return new KanbanView(this.app, el, this.dataManager, this.host.settings);
+      case "calendar":
+        return new CalendarView(this.app, el, this.dataManager, this.host, this.state);
+      case "gallery":
+        return new GalleryView(this.app, el, this.dataManager, this.host, this.state);
+      case "timeline":
+        return new TimelineView(this.app, el, this.dataManager, this.host, this.state);
+      case "table":
+      default:
+        return new TableView(this.app, el, this.dataManager, this.host, this.state);
+    }
   }
   renderCurrentView() {
     if (!this.contentContainerEl)
       return;
-    if (this.currentMode === "table") {
-      if (this.kanbanView) {
-        this.kanbanView.destroy();
-        this.kanbanView = null;
-      }
-      if (!this.tableView) {
-        this.tableView = new TableView(
-          this.app,
-          this.contentContainerEl,
-          this.dataManager,
-          this.settings
-        );
-      }
-      this.tableView.render();
-    } else {
-      if (this.tableView) {
-        this.tableView.destroy();
-        this.tableView = null;
-      }
-      if (!this.kanbanView) {
-        this.kanbanView = new KanbanView(
-          this.app,
-          this.contentContainerEl,
-          this.dataManager,
-          this.settings
-        );
-      }
-      this.kanbanView.render();
+    const allowed = this.allowedMode(this.currentMode);
+    if (allowed !== this.currentMode) {
+      this.currentMode = allowed;
     }
+    this.updateTabStates();
+    if (this.subView && this.subViewMode !== this.currentMode) {
+      this.destroySubView();
+    }
+    if (!this.subView) {
+      this.subView = this.createSubView(this.currentMode, this.contentContainerEl);
+      this.subViewMode = this.currentMode;
+    }
+    this.subView.render();
   }
-  destroyViews() {
-    if (this.tableView) {
-      this.tableView.destroy();
-      this.tableView = null;
-    }
-    if (this.kanbanView) {
-      this.kanbanView.destroy();
-      this.kanbanView = null;
+  destroySubView() {
+    if (this.subView) {
+      this.subView.destroy();
+      this.subView = null;
+      this.subViewMode = null;
     }
   }
 };
 
 // src/main.ts
-var ArcadiaProjectsPlugin = class extends import_obsidian7.Plugin {
+var ArcadiaProjectsPlugin = class extends import_obsidian14.Plugin {
   constructor() {
     super(...arguments);
     this.settings = DEFAULT_SETTINGS;
     this.dataManager = null;
+    this.offlineNoticeShown = false;
   }
   async onload() {
     await this.loadSettings();
     this.dataManager = new ProjectDataManager(this.app, this.settings);
     this.registerView(VIEW_TYPE_ARCADIA_PROJECTS, (leaf) => {
-      return new ProjectView(leaf, this.settings, this.dataManager);
+      return new ProjectView(leaf, this, this.dataManager);
     });
     this.addRibbonIcon("layout-dashboard", "Open Arcadia Projects", () => {
       void this.activateView();
@@ -978,50 +1965,34 @@ var ArcadiaProjectsPlugin = class extends import_obsidian7.Plugin {
         void this.activateView();
       }
     });
-    this.addCommand({
-      id: "switch-to-table",
-      name: "Switch to table view",
-      callback: () => {
-        this.switchView("table");
-      }
-    });
-    this.addCommand({
-      id: "switch-to-kanban",
-      name: "Switch to kanban view",
-      callback: () => {
-        this.switchView("kanban");
-      }
-    });
+    const switchCommands = [
+      { mode: "table", name: "Switch to table view" },
+      { mode: "kanban", name: "Switch to kanban view" },
+      { mode: "calendar", name: "Switch to calendar view (premium)" },
+      { mode: "gallery", name: "Switch to gallery view (premium)" },
+      { mode: "timeline", name: "Switch to timeline view (premium)" }
+    ];
+    for (const { mode, name } of switchCommands) {
+      this.addCommand({
+        id: `switch-to-${mode}`,
+        name,
+        callback: () => {
+          void this.switchView(mode);
+        }
+      });
+    }
     this.addSettingTab(new ArcadiaProjectsSettingTab(this.app, this));
     this.app.workspace.onLayoutReady(() => {
       var _a, _b;
       (_a = this.dataManager) == null ? void 0 : _a.startListening();
       (_b = this.dataManager) == null ? void 0 : _b.refresh();
-      void this.refreshLicenseInBackground();
+      void this.refreshLicenseIfStale();
     });
-  }
-  /**
-   * Revalidate the stored license once per cache window. Network failures
-   * never downgrade a cached valid license, so premium stays available
-   * offline; only an explicit "invalid" answer from the server disables it.
-   */
-  async refreshLicenseInBackground() {
-    const key = this.settings.licenseKey.trim();
-    if (!key)
-      return;
-    const cached = this.settings.licenseStatus;
-    if (cached && isCacheValid(cached))
-      return;
-    const result = await validateLicense(key);
-    if (result.offline)
-      return;
-    const wasPro = this.settings.isPro;
-    this.settings.licenseStatus = toStoredStatus(result);
-    this.settings.isPro = result.valid;
-    await this.saveSettings();
-    if (wasPro && !result.valid) {
-      new import_obsidian7.Notice("Arcadia Projects: your license is no longer valid. Premium features are disabled. Check the license key in the plugin settings.");
-    }
+    this.registerInterval(
+      window.setInterval(() => {
+        void this.refreshLicenseIfStale();
+      }, LICENSE_RECHECK_INTERVAL_MS)
+    );
   }
   onunload() {
     var _a;
@@ -1032,19 +2003,118 @@ var ArcadiaProjectsPlugin = class extends import_obsidian7.Plugin {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, stored != null ? stored : {});
     this.settings.statusValues = [...this.settings.statusValues];
     this.settings.cardFields = [...this.settings.cardFields];
+    this.settings.filterPresets = Array.isArray(this.settings.filterPresets) ? this.settings.filterPresets.map((p) => ({ ...p, sort: p.sort ? { ...p.sort } : null })) : [];
   }
+  /** Saves settings and rebuilds open views so they pick up the change. */
   async saveSettings() {
     var _a;
     await this.saveData(this.settings);
     if (this.dataManager) {
       this.dataManager.updateSettings(this.settings);
     }
-    this.app.workspace.getLeavesOfType(VIEW_TYPE_ARCADIA_PROJECTS).forEach((leaf) => {
-      if (leaf.view instanceof ProjectView) {
-        leaf.view.updateSettings(this.settings);
-      }
-    });
+    this.forEachProjectView((view) => view.updateSettings());
     (_a = this.dataManager) == null ? void 0 : _a.refresh();
+  }
+  /** Saves settings without rebuilding views (presets, view-local choices, license). */
+  async persistSettings() {
+    await this.saveData(this.settings);
+  }
+  isPremium() {
+    return isPremiumActive(this.settings);
+  }
+  requirePremium(featureName) {
+    if (this.isPremium())
+      return true;
+    new PremiumModal(this.app, this, featureName).open();
+    return false;
+  }
+  /**
+   * Revalidates the stored key when the cached status is stale (older than
+   * 24 hours) or past its expiry date. Never runs without a key.
+   */
+  async refreshLicenseIfStale() {
+    const key = this.settings.licenseKey.trim();
+    if (!key)
+      return;
+    const status = this.settings.licenseStatus;
+    if (status && isCacheValid(status) && !isPastExpiry(status))
+      return;
+    await this.refreshLicense();
+  }
+  /**
+   * Validates the stored key and saves the result. A network failure keeps
+   * the last successful validation, so premium stays active for the 14-day
+   * offline grace period; only an explicit verdict from the server (invalid,
+   * expired, or a key for another product) turns premium off.
+   */
+  async refreshLicense() {
+    var _a, _b;
+    const wasPremium = this.isPremium();
+    const key = this.settings.licenseKey.trim();
+    if (!key) {
+      if (this.settings.isPro || this.settings.licenseStatus) {
+        this.settings.isPro = false;
+        this.settings.licenseStatus = null;
+        await this.persistSettings();
+        this.notifyLicenseChanged();
+      }
+      return null;
+    }
+    const previous = this.settings.licenseStatus;
+    const status = await validateLicense(key);
+    if (status.offline && previous) {
+      status.lastValidated = (_a = previous.lastValidated) != null ? _a : previous.valid ? previous.lastChecked : void 0;
+      status.customerEmail = previous.customerEmail;
+      status.expiresAt = previous.expiresAt;
+      status.instanceId = previous.instanceId;
+    }
+    this.settings.licenseStatus = status;
+    this.settings.isPro = status.valid;
+    await this.persistSettings();
+    const isPremiumNow = this.isPremium();
+    if (status.offline && !this.offlineNoticeShown && previous) {
+      this.offlineNoticeShown = true;
+      const expiry = graceExpiryDate(status);
+      if (isPremiumNow && expiry) {
+        new import_obsidian14.Notice(`Arcadia Projects: license server unreachable. Premium features stay active until ${expiry.toLocaleDateString()}.`);
+      } else if (status.lastValidated) {
+        new import_obsidian14.Notice("Arcadia Projects: license server unreachable and the offline grace period has ended. Premium features are paused until the license can be revalidated.");
+      }
+    }
+    if (!status.offline)
+      this.offlineNoticeShown = false;
+    if (wasPremium && !isPremiumNow && !status.offline) {
+      new import_obsidian14.Notice(`Arcadia Projects: your license is no longer active (${(_b = status.message) != null ? _b : "invalid or expired"}). Premium features are disabled.`);
+    }
+    if (wasPremium !== isPremiumNow) {
+      this.notifyLicenseChanged();
+    }
+    return status;
+  }
+  /**
+   * Stores an edited license key. The old verdict belonged to the old key,
+   * so it is dropped until the new key is validated.
+   */
+  async setLicenseKey(key) {
+    if (key === this.settings.licenseKey)
+      return;
+    const wasPremium = this.isPremium();
+    this.settings.licenseKey = key;
+    this.settings.licenseStatus = null;
+    this.settings.isPro = false;
+    await this.persistSettings();
+    if (wasPremium)
+      this.notifyLicenseChanged();
+  }
+  /** Unlocks or locks premium tabs and buttons in open views. */
+  notifyLicenseChanged() {
+    this.forEachProjectView((view) => view.refreshLicenseState());
+  }
+  forEachProjectView(fn) {
+    this.app.workspace.getLeavesOfType(VIEW_TYPE_ARCADIA_PROJECTS).forEach((leaf) => {
+      if (leaf.view instanceof ProjectView)
+        fn(leaf.view);
+    });
   }
   async activateView() {
     const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_ARCADIA_PROJECTS);
@@ -1061,18 +2131,22 @@ var ArcadiaProjectsPlugin = class extends import_obsidian7.Plugin {
       void this.app.workspace.revealLeaf(leaf);
     }
   }
-  switchView(mode) {
-    const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_ARCADIA_PROJECTS);
-    if (leaves.length > 0 && leaves[0].view instanceof ProjectView) {
-      leaves[0].view.switchView(mode);
-      void this.app.workspace.revealLeaf(leaves[0]);
-    } else {
-      void this.activateView().then(() => {
-        const newLeaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_ARCADIA_PROJECTS);
-        if (newLeaves.length > 0 && newLeaves[0].view instanceof ProjectView) {
-          newLeaves[0].view.switchView(mode);
-        }
-      });
+  async switchView(mode) {
+    const featureName = PREMIUM_VIEW_NAMES[mode];
+    if (featureName && !this.requirePremium(featureName))
+      return;
+    let leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_ARCADIA_PROJECTS);
+    if (leaves.length === 0) {
+      await this.activateView();
+      leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_ARCADIA_PROJECTS);
+    }
+    const leaf = leaves[0];
+    if (!leaf)
+      return;
+    await leaf.loadIfDeferred();
+    if (leaf.view instanceof ProjectView) {
+      leaf.view.switchView(mode);
+      void this.app.workspace.revealLeaf(leaf);
     }
   }
 };

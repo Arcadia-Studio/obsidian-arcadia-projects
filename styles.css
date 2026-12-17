@@ -25,11 +25,19 @@
 .arcadia-projects-tabs {
 	display: flex;
 	gap: 4px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.arcadia-projects-tabs::-webkit-scrollbar {
+	display: none;
 }
 
 .arcadia-projects-tab {
 	display: flex;
 	align-items: center;
+	flex-shrink: 0;
 	gap: 4px;
 	padding: 4px 10px;
 	border-radius: 4px;
@@ -112,12 +120,17 @@
 }
 
 .arcadia-projects-filter-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
 	padding: 8px 12px;
 	border-bottom: 1px solid var(--background-modifier-border);
 	flex-shrink: 0;
 }
 
 .arcadia-projects-filter-input {
+	flex: 1;
+	min-width: 0;
 	width: 100%;
 	padding: 6px 10px;
 	border: 1px solid var(--background-modifier-border);
@@ -334,4 +347,393 @@
 .arcadia-projects-kanban-add-card:hover {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
+}
+
+/* ============================================================
+   PREMIUM: shared controls
+   ============================================================ */
+
+.arcadia-projects-lock-icon {
+	display: none;
+	align-items: center;
+	color: var(--text-faint);
+}
+
+.arcadia-projects-lock-icon svg {
+	width: 11px;
+	height: 11px;
+}
+
+.arcadia-projects-tab.is-locked .arcadia-projects-lock-icon,
+.arcadia-projects-bar-button .arcadia-projects-lock-icon {
+	display: flex;
+}
+
+.arcadia-projects-tab-active .arcadia-projects-lock-icon {
+	color: var(--text-on-accent);
+}
+
+.arcadia-projects-bar-button {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+	font-size: var(--font-ui-small);
+}
+
+.arcadia-projects-bar-button.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.arcadia-projects-bar-button-icon {
+	display: flex;
+	align-items: center;
+}
+
+.arcadia-projects-bar-button svg {
+	width: 14px;
+	height: 14px;
+}
+
+/* Icons only on phones so the toolbar fits */
+.is-phone .arcadia-projects-tab-label,
+.is-phone .arcadia-projects-bar-button-label {
+	display: none;
+}
+
+.arcadia-projects-premium-modal ul {
+	margin-top: 0;
+}
+
+/* ============================================================
+   CALENDAR VIEW (premium)
+   ============================================================ */
+
+.arcadia-projects-calendar-container {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	padding: 8px 12px 12px;
+	gap: 8px;
+}
+
+.arcadia-projects-calendar-header,
+.arcadia-projects-timeline-header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	flex-shrink: 0;
+}
+
+.arcadia-projects-calendar-nav,
+.arcadia-projects-timeline-scales {
+	display: flex;
+	gap: 4px;
+}
+
+.arcadia-projects-calendar-title {
+	font-weight: 600;
+	font-size: var(--font-ui-medium);
+	color: var(--text-normal);
+}
+
+.arcadia-projects-calendar-meta {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-left: auto;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.arcadia-projects-calendar-undated {
+	color: var(--text-faint);
+}
+
+.arcadia-projects-calendar-grid {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+	grid-template-rows: auto;
+	grid-auto-rows: minmax(84px, auto);
+	border-top: 1px solid var(--background-modifier-border);
+	border-left: 1px solid var(--background-modifier-border);
+	flex: 1;
+	overflow-y: auto;
+}
+
+.arcadia-projects-calendar-weekday {
+	padding: 4px 6px;
+	font-size: var(--font-ui-smaller);
+	font-weight: 600;
+	color: var(--text-muted);
+	background: var(--background-secondary);
+	border-right: 1px solid var(--background-modifier-border);
+	border-bottom: 1px solid var(--background-modifier-border);
+	text-align: center;
+}
+
+.arcadia-projects-calendar-day {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	padding: 4px;
+	border-right: 1px solid var(--background-modifier-border);
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.arcadia-projects-calendar-day.is-outside-month {
+	background: var(--background-secondary);
+	opacity: 0.6;
+}
+
+.arcadia-projects-calendar-day-number {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.arcadia-projects-calendar-day.is-today .arcadia-projects-calendar-day-number {
+	display: inline-block;
+	align-self: flex-start;
+	padding: 0 6px;
+	border-radius: 10px;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+
+.arcadia-projects-calendar-chip {
+	display: block;
+	padding: 1px 6px;
+	border-radius: 4px;
+	background: var(--background-modifier-hover);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.arcadia-projects-calendar-more {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	cursor: pointer;
+}
+
+.is-phone .arcadia-projects-calendar-grid {
+	grid-auto-rows: minmax(64px, auto);
+}
+
+.is-phone .arcadia-projects-calendar-day {
+	padding: 2px;
+}
+
+.is-phone .arcadia-projects-calendar-chip {
+	padding: 1px 3px;
+	font-size: 10px;
+}
+
+/* ============================================================
+   GALLERY VIEW (premium)
+   ============================================================ */
+
+.arcadia-projects-gallery-container {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.arcadia-projects-gallery-wrapper {
+	flex: 1;
+	overflow: auto;
+	padding: 12px;
+}
+
+.arcadia-projects-gallery-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+	gap: 12px;
+}
+
+.is-phone .arcadia-projects-gallery-grid {
+	grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+	gap: 8px;
+}
+
+.arcadia-projects-gallery-card {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 8px;
+	background: var(--background-primary);
+	cursor: pointer;
+	transition: box-shadow 0.15s;
+}
+
+.arcadia-projects-gallery-card:hover,
+.arcadia-projects-gallery-card:focus-visible {
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.arcadia-projects-gallery-cover {
+	aspect-ratio: 4 / 3;
+	background: var(--background-secondary);
+	overflow: hidden;
+}
+
+.arcadia-projects-gallery-cover img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.arcadia-projects-gallery-cover.is-placeholder {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--text-faint);
+}
+
+.arcadia-projects-gallery-cover.is-placeholder svg {
+	width: 32px;
+	height: 32px;
+}
+
+.arcadia-projects-gallery-body {
+	padding: 8px 10px;
+}
+
+.arcadia-projects-gallery-title {
+	font-weight: 500;
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+	margin-bottom: 4px;
+	overflow-wrap: anywhere;
+}
+
+.arcadia-projects-gallery-field {
+	font-size: 11px;
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.arcadia-projects-gallery-field-label {
+	color: var(--text-faint);
+}
+
+/* ============================================================
+   TIMELINE VIEW (premium)
+   ============================================================ */
+
+.arcadia-projects-timeline-container {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	padding: 8px 12px 12px;
+	gap: 8px;
+	--arcadia-timeline-label-width: 200px;
+}
+
+.is-phone .arcadia-projects-timeline-container {
+	--arcadia-timeline-label-width: 110px;
+}
+
+.arcadia-projects-timeline-scroller {
+	flex: 1;
+	overflow: auto;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+}
+
+.arcadia-projects-timeline-inner {
+	display: inline-flex;
+	flex-direction: column;
+	min-width: 100%;
+}
+
+.arcadia-projects-timeline-row {
+	display: flex;
+	height: 30px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.arcadia-projects-timeline-head {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	background: var(--background-secondary);
+}
+
+.arcadia-projects-timeline-label {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	flex-shrink: 0;
+	width: var(--arcadia-timeline-label-width);
+	padding: 0 8px;
+	line-height: 30px;
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	background: var(--background-primary);
+	border-right: 1px solid var(--background-modifier-border);
+}
+
+.arcadia-projects-timeline-head .arcadia-projects-timeline-label {
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-weight: 600;
+}
+
+.arcadia-projects-timeline-track {
+	position: relative;
+	flex-shrink: 0;
+}
+
+.arcadia-projects-timeline-month {
+	position: absolute;
+	top: 0;
+	height: 100%;
+	padding: 0 4px;
+	line-height: 30px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	border-left: 1px solid var(--background-modifier-border);
+}
+
+.arcadia-projects-timeline-today {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 1px;
+	background: var(--color-red, var(--text-error));
+	opacity: 0.6;
+}
+
+.arcadia-projects-timeline-bar {
+	position: absolute;
+	top: 6px;
+	height: 18px;
+	padding: 0 6px;
+	border-radius: 9px;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-size: 11px;
+	line-height: 18px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+
+.arcadia-projects-timeline-bar:hover {
+	background: var(--interactive-accent-hover);
 }

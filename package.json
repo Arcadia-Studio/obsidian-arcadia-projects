@@ -1,7 +1,7 @@
 {
   "name": "arcadia-projects",
-  "version": "1.0.10",
-  "description": "Multi-view project management: Table and Kanban views of your vault notes.",
+  "version": "1.1.0",
+  "description": "Multi-view project management for vault notes: free Table and Kanban views, premium Calendar, Gallery and Timeline views, CSV export and saved filter presets.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
@@ -12,7 +12,10 @@
     "plugin",
     "projects",
     "kanban",
-    "table"
+    "table",
+    "calendar",
+    "gallery",
+    "timeline"
   ],
   "author": "Peter J. Carter",
   "license": "MIT",
