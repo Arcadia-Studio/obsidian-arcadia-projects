@@ -187,6 +187,10 @@ export class KanbanView {
 
 	/** Write the new status to the note's frontmatter, skipping no-op moves */
 	private async moveNote(note: ProjectNote, statusVal: string): Promise<void> {
+		if (!this.settings.statusProperty) {
+			new Notice("Set a status property in the Arcadia Projects settings first.");
+			return;
+		}
 		const current = note.properties[this.settings.statusProperty];
 		if (current != null && String(current).trim() === statusVal) return;
 
@@ -241,7 +245,9 @@ export class KanbanView {
 	}
 
 	destroy(): void {
+		this.draggedNote = null;
 		this.containerEl.empty();
+		this.containerEl.removeClass("arcadia-projects-kanban-container");
 	}
 }
 
@@ -301,9 +307,11 @@ class CreateNoteModal extends Modal {
 		this.creating = true;
 
 		try {
-			const properties: Record<string, string> = {
-				[this.settings.statusProperty]: this.statusVal,
-			};
+			// Never write an empty-named frontmatter key
+			const properties: Record<string, string> = {};
+			if (this.settings.statusProperty) {
+				properties[this.settings.statusProperty] = this.statusVal;
+			}
 			const file = await this.dataManager.createNote(this.noteTitle, properties);
 			new Notice(`Created "${file.basename}"`);
 			this.close();

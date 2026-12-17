@@ -200,19 +200,24 @@ var ArcadiaProjectsSettingTab = class extends import_obsidian2.PluginSettingTab 
       return;
     }
     btn.setButtonText("Checking...").setDisabled(true);
-    const result = await validateLicense(key);
-    if (result.offline) {
-      new import_obsidian2.Notice("Could not reach the license server. Check your connection and try again. A previously activated license stays active.");
+    try {
+      const result = await validateLicense(key);
+      if (result.offline) {
+        new import_obsidian2.Notice("Could not reach the license server. Check your connection and try again. A previously activated license stays active.");
+        return;
+      }
+      this.plugin.settings.licenseStatus = toStoredStatus(result);
+      this.plugin.settings.isPro = result.valid;
+      await this.plugin.saveSettings();
+      new import_obsidian2.Notice(
+        result.valid ? "License activated. Premium features are unlocked." : "The license key is invalid or expired. Check the key and try again."
+      );
+      this.display();
+    } catch (err) {
+      new import_obsidian2.Notice(`Could not save the license: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
       btn.setButtonText("Validate").setDisabled(false);
-      return;
     }
-    this.plugin.settings.licenseStatus = toStoredStatus(result);
-    this.plugin.settings.isPro = result.valid;
-    await this.plugin.saveSettings();
-    new import_obsidian2.Notice(
-      result.valid ? "License activated. Premium features are unlocked." : "The license key is invalid or expired. Check the key and try again."
-    );
-    this.display();
   }
 };
 
@@ -378,7 +383,7 @@ var ProjectDataManager = class extends import_obsidian3.Events {
         bVal = "";
       const aStr = String(aVal).toLowerCase();
       const bStr = String(bVal).toLowerCase();
-      const cmp = aStr.localeCompare(bStr);
+      const cmp = aStr.localeCompare(bStr, void 0, { numeric: true });
       return sort.direction === "asc" ? cmp : -cmp;
     });
     return sorted;
@@ -475,6 +480,10 @@ var TableView = class {
     this.settings = settings;
   }
   render() {
+    if (this.filterInputEl && this.containerEl.contains(this.filterInputEl)) {
+      this.renderTable();
+      return;
+    }
     this.containerEl.empty();
     this.containerEl.addClass("arcadia-projects-table-container");
     const filterBar = this.containerEl.createDiv({ cls: "arcadia-projects-filter-bar" });
@@ -576,7 +585,9 @@ var TableView = class {
   }
   destroy() {
     this.scheduleRenderTable.cancel();
+    this.filterInputEl = null;
     this.containerEl.empty();
+    this.containerEl.removeClass("arcadia-projects-table-container");
   }
 };
 
@@ -717,6 +728,10 @@ var KanbanView = class {
   }
   /** Write the new status to the note's frontmatter, skipping no-op moves */
   async moveNote(note, statusVal) {
+    if (!this.settings.statusProperty) {
+      new import_obsidian5.Notice("Set a status property in the Arcadia Projects settings first.");
+      return;
+    }
     const current = note.properties[this.settings.statusProperty];
     if (current != null && String(current).trim() === statusVal)
       return;
@@ -763,7 +778,9 @@ var KanbanView = class {
     modal.open();
   }
   destroy() {
+    this.draggedNote = null;
     this.containerEl.empty();
+    this.containerEl.removeClass("arcadia-projects-kanban-container");
   }
 };
 var CreateNoteModal = class extends import_obsidian5.Modal {
@@ -805,9 +822,10 @@ var CreateNoteModal = class extends import_obsidian5.Modal {
       return;
     this.creating = true;
     try {
-      const properties = {
-        [this.settings.statusProperty]: this.statusVal
-      };
+      const properties = {};
+      if (this.settings.statusProperty) {
+        properties[this.settings.statusProperty] = this.statusVal;
+      }
       const file = await this.dataManager.createNote(this.noteTitle, properties);
       new import_obsidian5.Notice(`Created "${file.basename}"`);
       this.close();
@@ -881,8 +899,6 @@ var ProjectView = class extends import_obsidian6.ItemView {
   updateSettings(settings) {
     this.settings = settings;
     this.destroyViews();
-    this.dataManager.updateSettings(settings);
-    this.dataManager.refresh();
   }
   updateTabStates() {
     const tabs = this.containerEl.querySelectorAll(".arcadia-projects-tab");
@@ -978,8 +994,9 @@ var ArcadiaProjectsPlugin = class extends import_obsidian7.Plugin {
     });
     this.addSettingTab(new ArcadiaProjectsSettingTab(this.app, this));
     this.app.workspace.onLayoutReady(() => {
-      var _a;
+      var _a, _b;
       (_a = this.dataManager) == null ? void 0 : _a.startListening();
+      (_b = this.dataManager) == null ? void 0 : _b.refresh();
       void this.refreshLicenseInBackground();
     });
   }
@@ -1013,8 +1030,11 @@ var ArcadiaProjectsPlugin = class extends import_obsidian7.Plugin {
   async loadSettings() {
     const stored = await this.loadData();
     this.settings = Object.assign({}, DEFAULT_SETTINGS, stored != null ? stored : {});
+    this.settings.statusValues = [...this.settings.statusValues];
+    this.settings.cardFields = [...this.settings.cardFields];
   }
   async saveSettings() {
+    var _a;
     await this.saveData(this.settings);
     if (this.dataManager) {
       this.dataManager.updateSettings(this.settings);
@@ -1024,6 +1044,7 @@ var ArcadiaProjectsPlugin = class extends import_obsidian7.Plugin {
         leaf.view.updateSettings(this.settings);
       }
     });
+    (_a = this.dataManager) == null ? void 0 : _a.refresh();
   }
   async activateView() {
     const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_ARCADIA_PROJECTS);

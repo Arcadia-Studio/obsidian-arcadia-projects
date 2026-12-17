@@ -4,8 +4,8 @@ Arcadia Projects turns the notes you already have into a project board. Point it
 
 ![Arcadia Projects](docs/screenshot.png)
 
-![Version](https://img.shields.io/badge/version-1.0.7-blue)
-![Obsidian](https://img.shields.io/badge/Obsidian-1.4.4+-purple)
+![Version](https://img.shields.io/badge/version-1.0.10-blue)
+![Obsidian](https://img.shields.io/badge/Obsidian-1.7.2+-purple)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 ## Features
