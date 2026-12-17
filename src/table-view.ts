@@ -1,15 +1,17 @@
 import { App, debounce } from "obsidian";
 import { ProjectDataManager } from "./data";
-import { SortState, ArcadiaProjectsSettings } from "./types";
+import { ProjectNote, ProjectsHost, SharedViewState } from "./types";
+import { emptyMessage, formatPropertyName, formatValue, openNote } from "./utils";
+import { FilterBar } from "./filter-bar";
+import { exportTableToCsv } from "./csv-export";
 
 export class TableView {
 	private app: App;
 	private containerEl: HTMLElement;
 	private dataManager: ProjectDataManager;
-	private settings: ArcadiaProjectsSettings;
-	private sortState: SortState | null = null;
-	private filterQuery = "";
-	private filterInputEl: HTMLInputElement | null = null;
+	private host: ProjectsHost;
+	private state: SharedViewState;
+	private filterBar: FilterBar | null = null;
 
 	/** Debounced so the table is not rebuilt on every keystroke */
 	private scheduleRenderTable = debounce(() => this.renderTable(), 150, true);
@@ -18,18 +20,20 @@ export class TableView {
 		app: App,
 		containerEl: HTMLElement,
 		dataManager: ProjectDataManager,
-		settings: ArcadiaProjectsSettings
+		host: ProjectsHost,
+		state: SharedViewState
 	) {
 		this.app = app;
 		this.containerEl = containerEl;
 		this.dataManager = dataManager;
-		this.settings = settings;
+		this.host = host;
+		this.state = state;
 	}
 
 	render(): void {
 		// Keep the filter bar across data refreshes so typing is not
 		// interrupted (focus and caret are lost if the input is rebuilt).
-		if (this.filterInputEl && this.containerEl.contains(this.filterInputEl)) {
+		if (this.filterBar?.isAttached(this.containerEl)) {
 			this.renderTable();
 			return;
 		}
@@ -37,16 +41,10 @@ export class TableView {
 		this.containerEl.empty();
 		this.containerEl.addClass("arcadia-projects-table-container");
 
-		// Filter bar
-		const filterBar = this.containerEl.createDiv({ cls: "arcadia-projects-filter-bar" });
-		this.filterInputEl = filterBar.createEl("input", {
-			cls: "arcadia-projects-filter-input",
-			attr: { type: "text", placeholder: "Filter notes..." },
-		});
-		this.filterInputEl.value = this.filterQuery;
-		this.filterInputEl.addEventListener("input", () => {
-			this.filterQuery = this.filterInputEl!.value;
-			this.scheduleRenderTable();
+		this.filterBar = new FilterBar(this.app, this.containerEl, this.host, this.state, {
+			onChange: () => this.scheduleRenderTable(),
+			onPresetApplied: () => this.renderTable(),
+			onExport: () => { void this.exportCsv(); },
 		});
 
 		// Table wrapper (for horizontal scroll)
@@ -55,29 +53,36 @@ export class TableView {
 		this.renderTable();
 	}
 
+	/** Rows and columns exactly as the table shows them right now. */
+	getVisibleData(): { columns: string[]; notes: ProjectNote[] } {
+		let notes = this.dataManager.getFilteredNotes(this.state.filterQuery);
+		notes = this.dataManager.getSortedNotes(notes, this.state.sort);
+		const columns = ["title", ...this.dataManager.getAllPropertyKeys()];
+		return { columns, notes };
+	}
+
+	private async exportCsv(): Promise<void> {
+		if (!this.host.requirePremium("CSV export")) return;
+		const { columns, notes } = this.getVisibleData();
+		await exportTableToCsv(this.app, this.host.settings.exportFolder, columns, notes);
+	}
+
 	private renderTable(): void {
 		const wrapper = this.containerEl.querySelector(".arcadia-projects-table-wrapper");
 		if (!(wrapper instanceof HTMLElement)) return;
 		wrapper.empty();
 
-		let notes = this.dataManager.getFilteredNotes(this.filterQuery);
-		notes = this.dataManager.getSortedNotes(notes, this.sortState);
+		const { columns, notes } = this.getVisibleData();
 
 		if (notes.length === 0) {
 			const empty = wrapper.createDiv({ cls: "arcadia-projects-empty" });
-			let message = "No notes match the current filter.";
-			if (this.dataManager.getNotes().length === 0) {
-				message = this.settings.projectFolder.trim()
-					? `No notes found in "${this.settings.projectFolder}". Add notes to that folder or update the project folder setting.`
-					: "Set a project folder in the Arcadia Projects settings to get started.";
-			}
-			empty.setText(message);
+			empty.setText(emptyMessage(
+				this.host.settings.projectFolder,
+				this.dataManager.getNotes().length,
+				true
+			));
 			return;
 		}
-
-		// Determine columns: title + all unique property keys
-		const allKeys = this.dataManager.getAllPropertyKeys();
-		const columns = ["title", ...allKeys];
 
 		const table = wrapper.createEl("table", { cls: "arcadia-projects-table" });
 
@@ -87,12 +92,12 @@ export class TableView {
 		for (const col of columns) {
 			const th = headerRow.createEl("th", { cls: "arcadia-projects-th" });
 			const headerContent = th.createDiv({ cls: "arcadia-projects-th-content" });
-			headerContent.createSpan({ text: this.formatColumnName(col) });
+			headerContent.createSpan({ text: formatPropertyName(col) });
 
-			// Sort indicator
-			if (this.sortState && this.sortState.column === col) {
+			const sort = this.state.sort;
+			if (sort && sort.column === col) {
 				const sortIcon = headerContent.createSpan({ cls: "arcadia-projects-sort-icon" });
-				sortIcon.setText(this.sortState.direction === "asc" ? " \u25B2" : " \u25BC");
+				sortIcon.setText(sort.direction === "asc" ? " \u25B2" : " \u25BC");
 			}
 
 			th.addEventListener("click", () => {
@@ -101,6 +106,7 @@ export class TableView {
 		}
 
 		// Body
+		const statusProperty = this.host.settings.statusProperty;
 		const tbody = table.createEl("tbody");
 		for (const note of notes) {
 			const row = tbody.createEl("tr", { cls: "arcadia-projects-row" });
@@ -115,15 +121,15 @@ export class TableView {
 					});
 					link.addEventListener("click", (e) => {
 						e.preventDefault();
-						void this.app.workspace.openLinkText(note.file.path, "", false);
+						openNote(this.app, note.file, e);
 					});
 				} else {
 					const val = note.properties[col];
-					td.setText(this.formatCellValue(val));
+					td.setText(formatValue(val));
 
 					// Add status class for styling
-					if (col === this.settings.statusProperty && val != null) {
-						const statusStr = typeof val === "object" ? JSON.stringify(val) : String(val as string | number | boolean);
+					if (col === statusProperty && val != null) {
+						const statusStr = formatValue(val);
 						td.addClass(`arcadia-projects-status-${statusStr.toLowerCase().replace(/\s+/g, "-")}`);
 					}
 				}
@@ -132,36 +138,22 @@ export class TableView {
 	}
 
 	private toggleSort(column: string): void {
-		if (this.sortState && this.sortState.column === column) {
-			if (this.sortState.direction === "asc") {
-				this.sortState.direction = "desc";
+		const sort = this.state.sort;
+		if (sort && sort.column === column) {
+			if (sort.direction === "asc") {
+				this.state.sort = { column, direction: "desc" };
 			} else {
-				this.sortState = null; // Third click clears sort
+				this.state.sort = null; // Third click clears sort
 			}
 		} else {
-			this.sortState = { column, direction: "asc" };
+			this.state.sort = { column, direction: "asc" };
 		}
 		this.renderTable();
 	}
 
-	private formatColumnName(key: string): string {
-		if (key === "title") return "Title";
-		// Capitalize first letter and replace hyphens/underscores with spaces
-		return key
-			.replace(/[-_]/g, " ")
-			.replace(/\b\w/g, (c) => c.toUpperCase());
-	}
-
-	private formatCellValue(val: unknown): string {
-		if (val == null) return "";
-		if (Array.isArray(val)) return val.join(", ");
-		if (typeof val === "object") return JSON.stringify(val);
-		return String(val as string | number | boolean);
-	}
-
 	destroy(): void {
 		this.scheduleRenderTable.cancel();
-		this.filterInputEl = null;
+		this.filterBar = null;
 		this.containerEl.empty();
 		this.containerEl.removeClass("arcadia-projects-table-container");
 	}

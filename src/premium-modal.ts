@@ -1,13 +1,26 @@
 import { App, ButtonComponent, Modal, Notice, Setting } from 'obsidian';
-import { LicenseStatus, toStoredStatus, validateLicense } from './license';
+import { LicenseStatus } from './license';
+
+export const STORE_URL = 'https://arcadia-studio.lemonsqueezy.com';
+
+/** Premium features, as listed in the modal and the README. */
+export const PREMIUM_FEATURES = [
+	'Calendar view',
+	'Gallery view',
+	'Timeline view',
+	'CSV export of the table',
+	'Saved filter presets',
+];
 
 interface PremiumPlugin {
 	settings: {
 		licenseKey: string;
-		licenseStatus: LicenseStatus | null;
-		isPro: boolean;
 	};
-	saveSettings(): Promise<void>;
+	isPremium(): boolean;
+	/** Stores a new key and drops the verdict that belonged to the old one. */
+	setLicenseKey(key: string): Promise<void>;
+	/** Validates settings.licenseKey and stores the result. */
+	refreshLicense(): Promise<LicenseStatus | null>;
 }
 
 export class PremiumModal extends Modal {
@@ -24,12 +37,17 @@ export class PremiumModal extends Modal {
 
 	onOpen(): void {
 		const { contentEl } = this;
-		new Setting(contentEl).setName('Premium feature').setHeading();
+		contentEl.addClass('arcadia-projects-premium-modal');
+		new Setting(contentEl).setName(`${this.featureName} is a premium feature`).setHeading();
 		contentEl.createEl('p', {
-			text: `"${this.featureName}" is a premium feature.`,
+			text: 'Arcadia Projects Premium is a subscription. It unlocks:',
 		});
+		const list = contentEl.createEl('ul');
+		for (const feature of PREMIUM_FEATURES) {
+			list.createEl('li', { text: feature });
+		}
 		contentEl.createEl('p', {
-			text: 'Purchase a license to unlock all premium features, or enter your existing license key below.',
+			text: 'Table and Kanban views stay free. Already subscribed? Enter your license key below.',
 			cls: 'setting-item-description',
 		});
 
@@ -62,9 +80,9 @@ export class PremiumModal extends Modal {
 					.onClick(() => { void this.activate(btn); });
 			})
 			.addButton(btn => btn
-				.setButtonText('Get premium')
+				.setButtonText('Subscribe')
 				.onClick(() => {
-					window.open('https://arcadia-studio.lemonsqueezy.com', '_blank');
+					window.open(STORE_URL, '_blank');
 				})
 			);
 	}
@@ -80,24 +98,23 @@ export class PremiumModal extends Modal {
 		btn?.setButtonText('Checking...').setDisabled(true);
 
 		try {
-			const result = await validateLicense(this.keyValue);
+			await this.plugin.setLicenseKey(this.keyValue);
+			const status = await this.plugin.refreshLicense();
 
-			if (result.offline) {
+			if (status?.offline) {
 				new Notice('Could not reach the license server. Check your connection and try again.');
 				return;
 			}
 
-			if (!result.valid) {
-				new Notice('The license key is invalid or expired. Check the key and try again.');
+			if (!status?.valid || !this.plugin.isPremium()) {
+				new Notice(`The license key was not accepted: ${status?.message ?? 'it is invalid or expired.'}`);
 				return;
 			}
 
-			this.plugin.settings.licenseKey = this.keyValue;
-			this.plugin.settings.licenseStatus = toStoredStatus(result);
-			this.plugin.settings.isPro = true;
-			await this.plugin.saveSettings();
 			new Notice('License activated. Premium features are unlocked.');
 			this.close();
+		} catch (err) {
+			new Notice(`Could not activate the license: ${err instanceof Error ? err.message : String(err)}`);
 		} finally {
 			this.checking = false;
 			btn?.setButtonText('Activate').setDisabled(false);
